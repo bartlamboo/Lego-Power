@@ -141,3 +141,15 @@ def parse_attached_io(data: bytes) -> tuple[int, int, int | None] | None:
     if len(data) < 7:
         return None
     return port, event, int.from_bytes(data[5:7], "little")
+
+
+# --- Hub actions (message type 0x02) ----------------------------------------
+# Section 3.5.
+MSG_HUB_ACTIONS = 0x02
+HUB_ACTION_SWITCH_OFF = 0x01
+
+
+def switch_off_hub() -> bytes:
+    """Build a command that makes the hub power itself down."""
+    body = bytes([HUB_ID, MSG_HUB_ACTIONS, HUB_ACTION_SWITCH_OFF])
+    return bytes([len(body) + 1]) + body

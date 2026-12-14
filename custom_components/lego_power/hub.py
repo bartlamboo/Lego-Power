@@ -302,6 +302,16 @@ class LegoPowerHub:
             self._running = False
         self._notify()
 
+    async def async_switch_off(self) -> None:
+        """Make the hub power itself down.
+
+        The hub drops the link itself; it is picked up again as soon as it
+        is switched on by hand and starts advertising.
+        """
+        await self._write(lego.switch_off_hub())
+        self._running = False
+        self._notify()
+
     async def _write(self, data: bytes) -> None:
         """Write a raw command to the hub characteristic."""
         client = self._client

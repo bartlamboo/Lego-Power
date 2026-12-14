@@ -49,6 +49,11 @@
       "connected": {
         "name": "Connected"
       }
+    },
+    "button": {
+      "switch_off": {
+        "name": "Switch off"
+      }
     }
   }
 }
