@@ -79,6 +79,11 @@
           }
         }
       }
+    },
+    "light": {
+      "hub_light": {
+        "name": "Hub light"
+      }
     }
   }
 }

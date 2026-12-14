@@ -30,7 +30,7 @@ def _signed_byte(value: int) -> int:
     return value & 0xFF
 
 
-def _port_output(port: int, payload: bytes) -> bytes:
+def _write_direct_mode_data(port: int, mode: int, payload: bytes) -> bytes:
     """Build a Port Output / WriteDirectModeData message for ``port``."""
     body = bytes(
         [
@@ -39,11 +39,16 @@ def _port_output(port: int, payload: bytes) -> bytes:
             port & 0xFF,
             STARTUP_AND_COMPLETION,
             SUBCMD_WRITE_DIRECT_MODE_DATA,
-            MOTOR_POWER_MODE,
+            mode & 0xFF,
         ]
     ) + payload
     # The first byte is the total message length, including itself.
     return bytes([len(body) + 1]) + body
+
+
+def _port_output(port: int, payload: bytes) -> bytes:
+    """Build a direct motor power message for ``port``."""
+    return _write_direct_mode_data(port, MOTOR_POWER_MODE, payload)
 
 
 def set_motor_power(port: int, power: int) -> bytes:
@@ -221,3 +226,15 @@ def parse_alert(data: bytes) -> tuple[int, bool] | None:
     if data[5] not in (HUB_ALERT_STATUS_OK, HUB_ALERT_STATUS_ALERT):
         return None
     return data[3], data[5] == HUB_ALERT_STATUS_ALERT
+
+
+# --- Hub status light -------------------------------------------------------
+# Appendix 6.1: "Set RGB LED into RGB mode (0x01) and set the R, G, B:
+# Port ID, Startup and Completion Information, 0x51, 0x01, R, G, B".
+RGB_LIGHT_MODE_RGB = 0x01
+
+
+def set_rgb_light(port: int, red: int, green: int, blue: int) -> bytes:
+    """Build a command setting an RGB light to a colour (0, 0, 0 is off)."""
+    rgb = bytes(max(0, min(255, int(value))) for value in (red, green, blue))
+    return _write_direct_mode_data(port, RGB_LIGHT_MODE_RGB, rgb)

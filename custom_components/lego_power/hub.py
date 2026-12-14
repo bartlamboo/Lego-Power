@@ -104,6 +104,21 @@ class LegoPowerHub:
         """
         return self._battery_level
 
+    @property
+    def light_port(self) -> int | None:
+        """Return the port of the hub's own status light, once announced."""
+        for port, io_type in self._attached.items():
+            if io_type == lego.IO_TYPE_RGB_LIGHT:
+                return port
+        return None
+
+    async def async_set_light(self, red: int, green: int, blue: int) -> None:
+        """Set the colour of the hub's status light."""
+        port = self.light_port
+        if port is None:
+            raise LegoPowerConnectionError("This hub has not announced a light")
+        await self._write(lego.set_rgb_light(port, red, green, blue))
+
     def alert(self, alert: int) -> bool | None:
         """Return whether ``alert`` is active, or None if never reported."""
         return self._alerts.get(alert)
