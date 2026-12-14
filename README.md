@@ -85,7 +85,7 @@ That's the only setup question. Everything else is a **live control on the devic
 | **Speed** (number) | Run speed, 1–100 %. Defaults to a gear‑safe **50 %**. |
 | **Reverse** (switch) | Off = forward, on = reverse direction. |
 | **Brake on stop** (switch) | Off = float/coast, on = brake/hold when stopped. |
-| **Motor port** (number) | Hub port the motor is on (**A=0, B=1, C=2, D=3**). |
+| **Motor port** (number) | Hub port the motor is on (**A=0, B=1, C=2, D=3**). Corrected automatically when the chosen port is empty and a motor is found on another one. |
 | **Connection** (switch) | Connect / disconnect the hub. |
 | **Connected** (binary sensor) | Live Bluetooth connection status. |
 | **Battery** (sensor) | Battery level in percent. Keeps the last reported value while the hub is off. |

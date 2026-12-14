@@ -100,3 +100,44 @@ def parse_battery_level(data: bytes) -> int | None:
         return None
     level = data[5]
     return level if 0 <= level <= 100 else None
+
+
+# --- Hub attached I/O (message type 0x04) -----------------------------------
+# Section 3.7. The hub sends one of these for every port right after the
+# notifications are switched on, and again whenever something is plugged in
+# or pulled out.
+MSG_HUB_ATTACHED_IO = 0x04
+IO_EVENT_DETACHED = 0x00
+IO_EVENT_ATTACHED = 0x01
+IO_EVENT_ATTACHED_VIRTUAL = 0x02
+
+# IO Type IDs from section 3.7.4. The specification itself says this list is
+# "NOT guaranteed up to date"; only the types named there are used here.
+IO_TYPE_MOTOR = 0x0001
+IO_TYPE_TRAIN_MOTOR = 0x0002
+IO_TYPE_RGB_LIGHT = 0x0017
+IO_TYPE_EXTERNAL_TACHO_MOTOR = 0x0026
+IO_TYPE_INTERNAL_TACHO_MOTOR = 0x0027
+MOTOR_IO_TYPES = frozenset(
+    {
+        IO_TYPE_MOTOR,
+        IO_TYPE_TRAIN_MOTOR,
+        IO_TYPE_EXTERNAL_TACHO_MOTOR,
+        IO_TYPE_INTERNAL_TACHO_MOTOR,
+    }
+)
+
+
+def parse_attached_io(data: bytes) -> tuple[int, int, int | None] | None:
+    """Return ``(port, event, io_type)`` from an attached I/O message.
+
+    ``io_type`` is ``None`` for a detach event, which carries no type.
+    """
+    if len(data) < 5 or data[2] != MSG_HUB_ATTACHED_IO:
+        return None
+    port, event = data[3], data[4]
+    if event == IO_EVENT_DETACHED:
+        return port, event, None
+    if len(data) < 7:
+        return None
+    return port, event, int.from_bytes(data[5:7], "little")
