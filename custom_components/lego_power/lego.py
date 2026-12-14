@@ -273,6 +273,16 @@ MODE_INFO_SI = 0x03
 MODE_INFO_VALUE_FORMAT = 0x80
 
 
+MSG_PORT_INFORMATION_REQUEST = 0x21
+PORT_INFO_VALUE = 0x00
+
+
+def request_port_value(port: int) -> bytes:
+    """Build a Port Information Request for the current value of ``port``."""
+    body = bytes([HUB_ID, MSG_PORT_INFORMATION_REQUEST, port & 0xFF, PORT_INFO_VALUE])
+    return bytes([len(body) + 1]) + body
+
+
 def request_mode_info(port: int, mode: int, info: int) -> bytes:
     """Build a Port Mode Information Request."""
     body = bytes(

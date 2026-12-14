@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from homeassistant.components.button import ButtonEntity
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
@@ -18,7 +19,10 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up the LEGO Power buttons."""
-    async_add_entities([LegoPowerSwitchOffButton(entry.runtime_data)])
+    hub = entry.runtime_data
+    async_add_entities(
+        [LegoPowerSwitchOffButton(hub), LegoPowerBatteriesReplacedButton(hub)]
+    )
 
 
 class LegoPowerSwitchOffButton(LegoPowerEntity, ButtonEntity):
@@ -47,3 +51,23 @@ class LegoPowerSwitchOffButton(LegoPowerEntity, ButtonEntity):
             await self._hub.async_switch_off()
         except LegoPowerConnectionError as err:
             raise HomeAssistantError(str(err)) from err
+
+
+class LegoPowerBatteriesReplacedButton(LegoPowerEntity, ButtonEntity):
+    """Tells the integration that fresh or recharged batteries are in.
+
+    Starts the consumed charge, and with it the runtime estimate, from full.
+    """
+
+    _attr_translation_key = "batteries_replaced"
+    _attr_icon = "mdi:battery-sync"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, hub) -> None:
+        """Initialise the batteries replaced button."""
+        super().__init__(hub)
+        self._attr_unique_id = f"{hub.address}_batteries_replaced"
+
+    async def async_press(self) -> None:
+        """Start counting from full."""
+        self._hub.reset_consumed_charge()

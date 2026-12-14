@@ -40,7 +40,13 @@ _ANALOG_DELTA_FRACTION = 1 / 200
 # The motor current changes many times a second; pass it on this often at most.
 _ANALOG_NOTIFY_SECONDS = 2.0
 # Time constant of the average current behind the runtime estimate.
-_CURRENT_AVERAGE_SECONDS = 120.0
+_CURRENT_AVERAGE_SECONDS = 60.0
+# Longest gap between two current readings that still counts as measured.
+# After a longer silence the consumption in between is unknown, not assumed.
+_CHARGE_GAP_SECONDS = 30.0
+# The hub reports the current only when it changes. Ask for it this often as
+# well, so a steady draw (a hub idling, a train at constant speed) is counted.
+_CURRENT_POLL_SECONDS = 10.0
 
 # How long to wait for the hub's first answers before asking again.
 _RETRY_SECONDS = 3
@@ -109,6 +115,10 @@ class LegoPowerHub:
         self._battery_capacity = float(DEFAULT_BATTERY_CAPACITY)
         self._average_current: float | None = None
         self._average_current_at = 0.0
+        # Charge taken from the batteries since they were last replaced (mAh),
+        # counted from the measured current.
+        self._consumed_charge = 0.0
+        self._charge_sample: tuple[float, float] | None = None
         # Whether the status light was put into RGB mode on this connection.
         self._light_in_rgb_mode = False
 
@@ -194,22 +204,51 @@ class LegoPowerHub:
         self._notify()
 
     @property
+    def consumed_charge(self) -> float:
+        """Return the charge used since the batteries were replaced (mAh)."""
+        return self._consumed_charge
+
+    def set_consumed_charge(self, charge: float) -> None:
+        """Set the charge used so far, e.g. when restoring after a restart."""
+        self._consumed_charge = max(0.0, float(charge))
+
+    def reset_consumed_charge(self) -> None:
+        """Start counting from full again: the batteries were replaced."""
+        self._consumed_charge = 0.0
+        self._charge_sample = None
+        self._notify()
+
+    @property
     def estimated_runtime(self) -> float | None:
         """Return the hours the batteries last at the present consumption.
 
-        An estimate, no more: remaining charge is taken as the reported
-        battery percentage of the configured capacity, and divided by the
-        current averaged over the last couple of minutes. It therefore
-        answers "how long at this pace", and is much longer at standstill.
+        Remaining charge is the configured capacity minus what was measured
+        going out since the batteries were replaced, divided by the current
+        averaged over the last minute. So it answers "how long at this
+        pace", and is much longer at standstill.
+
+        The hub's battery percentage is deliberately not used: it follows
+        the voltage, which sags under load and stays flat for most of a
+        rechargeable cell's discharge. Measured on six NiMH AAA: 100 % at
+        rest and 18 % a minute later under load, on nearly empty cells.
+
+        What it cannot see: use while not connected (for example with the
+        remote control) and batteries that were not full when counting began.
         """
-        if (
-            self._battery_level is None
-            or self._average_current is None
-            or self._average_current <= 0
-        ):
+        if self._average_current is None or self._average_current <= 0:
             return None
-        remaining = self._battery_capacity * self._battery_level / 100
+        remaining = max(0.0, self._battery_capacity - self._consumed_charge)
         return remaining / self._average_current
+
+    def _count_charge(self, current: float) -> None:
+        """Add the charge used since the previous current reading."""
+        now = time.monotonic()
+        if self._charge_sample is not None:
+            then, previous = self._charge_sample
+            elapsed = now - then
+            if 0 < elapsed <= _CHARGE_GAP_SECONDS:
+                self._consumed_charge += max(0.0, previous) * elapsed / 3600
+        self._charge_sample = (now, current)
 
     def _update_average_current(self, current: float) -> None:
         now = time.monotonic()
@@ -272,6 +311,7 @@ class LegoPowerHub:
         si_min, si_max = sensor["info"][lego.MODE_INFO_SI]
         sensor["value"] = si_min + (raw - raw_min) * (si_max - si_min) / (raw_max - raw_min)
         if sensor["name"] == "current":
+            self._count_charge(sensor["value"])
             self._update_average_current(sensor["value"])
         now = time.monotonic()
         if now - self._analog_notified >= _ANALOG_NOTIFY_SECONDS:
@@ -484,6 +524,8 @@ class LegoPowerHub:
             self._attached.clear()
             self._detached.clear()
             self._analog.clear()
+            self._charge_sample = None
+            self._average_current = None
             self._light_in_rgb_mode = False
             self._button_pressed = None
 
@@ -517,6 +559,24 @@ class LegoPowerHub:
         _LOGGER.debug("Connected to LEGO hub %s (%s)", self.name, self.address)
         self._notify()
         self.hass.async_create_task(self._async_request_missing())
+        self.hass.async_create_task(self._async_poll_current(client))
+
+    async def _async_poll_current(self, client: BleakClientWithServiceCache) -> None:
+        """Ask for the current regularly for as long as this connection lasts."""
+        while self._client is client and client.is_connected:
+            await asyncio.sleep(_CURRENT_POLL_SECONDS)
+            if self._client is not client:
+                return
+            ports = [
+                port
+                for port, sensor in self._analog.items()
+                if sensor["name"] == "current" and sensor["subscribed"]
+            ]
+            try:
+                for port in ports:
+                    await self._write(lego.request_port_value(port))
+            except LegoPowerConnectionError:
+                return
 
     async def _async_request_missing(self) -> None:
         """Ask once more for anything the hub has not reported yet.
@@ -595,7 +655,9 @@ class LegoPowerHub:
                 await self.async_connect()
             await self._apply_power()
             self._running = True
+            self._average_current = None
         else:
+            self._average_current = None
             self._cancel_ramp()
             if self.connected:
                 await self._write(

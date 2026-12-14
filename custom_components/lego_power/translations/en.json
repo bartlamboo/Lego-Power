@@ -71,6 +71,9 @@
     "button": {
       "switch_off": {
         "name": "Switch off"
+      },
+      "batteries_replaced": {
+        "name": "Batteries replaced"
       }
     },
     "event": {
@@ -102,6 +105,9 @@
     "sensor": {
       "estimated_runtime": {
         "name": "Estimated runtime"
+      },
+      "consumed_charge": {
+        "name": "Consumed charge"
       }
     }
   }

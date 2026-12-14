@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from homeassistant.components.sensor import (
+    RestoreSensor,
     SensorDeviceClass,
     SensorEntity,
     SensorStateClass,
@@ -33,6 +34,7 @@ async def async_setup_entry(
             LegoPowerBatterySensor(hub),
             LegoPowerVoltageSensor(hub),
             LegoPowerCurrentSensor(hub),
+            LegoPowerConsumedChargeSensor(hub),
             LegoPowerRuntimeSensor(hub),
         ]
     )
@@ -118,8 +120,8 @@ class LegoPowerCurrentSensor(LegoPowerEntity, SensorEntity):
 class LegoPowerRuntimeSensor(LegoPowerEntity, SensorEntity):
     """Estimated time the batteries last at the present consumption.
 
-    Remaining charge (battery percentage of the configured capacity) over
-    the average current of the last couple of minutes. Rough by nature.
+    Capacity minus the charge counted since the batteries were replaced,
+    over the average current of the last minute. Rough by nature.
     """
 
     _attr_translation_key = "estimated_runtime"
@@ -143,3 +145,38 @@ class LegoPowerRuntimeSensor(LegoPowerEntity, SensorEntity):
         """Return the estimated runtime in hours."""
         value = self._hub.estimated_runtime
         return None if value is None else round(value, 2)
+
+
+class LegoPowerConsumedChargeSensor(LegoPowerEntity, RestoreSensor):
+    """Charge taken from the batteries since they were last replaced.
+
+    Counted from the measured current, and kept across restarts. Reset it
+    with the "Batteries replaced" button.
+    """
+
+    _attr_translation_key = "consumed_charge"
+    _attr_icon = "mdi:battery-minus-variant"
+    _attr_state_class = SensorStateClass.TOTAL
+    _attr_native_unit_of_measurement = "mAh"
+    _attr_suggested_display_precision = 0
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, hub) -> None:
+        """Initialise the consumed charge counter."""
+        super().__init__(hub)
+        self._attr_unique_id = f"{hub.address}_consumed_charge"
+
+    async def async_added_to_hass(self) -> None:
+        """Carry on from the value before the restart."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_sensor_data()
+        if last is not None and last.native_value is not None:
+            try:
+                self._hub.set_consumed_charge(float(last.native_value))
+            except (TypeError, ValueError):
+                pass
+
+    @property
+    def native_value(self) -> float:
+        """Return the charge used so far in mAh."""
+        return round(self._hub.consumed_charge, 1)
