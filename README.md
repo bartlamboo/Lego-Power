@@ -12,12 +12,22 @@ entities, so you can run and stop motors from the UI, dashboards, scripts and
 automations — no helper scripts or button presses required. The integration
 supports **multiple hubs**, each added as its own device.
 
+> [!NOTE]
+> **This is a personal branch** of
+> [ajachierno/Lego-Power](https://github.com/ajachierno/Lego-Power), built around
+> one LEGO train. On top of the original it adds experimental battery features
+> (remaining charge, runtime estimate, speed holding) that were only tried on a
+> City Hub with a train motor. The general additions live in the
+> [`hub-features`](https://github.com/bartlamboo/Lego-Power/tree/hub-features)
+> branch.
+
 > LEGO® is a trademark of the LEGO Group, which does not sponsor, authorise or
 > endorse this project.
 
 > [!WARNING]
-> **Tested only on the LEGO® Piano (21323).** Other Powered Up hubs and motors
-> should work, but are unverified. **Do not run the piano motor at full speed —
+> **Tested on the LEGO® Piano (21323) and on a City Hub (88009) with a train
+> motor.** Other Powered Up hubs and motors should work, but are unverified.
+> **Do not run the piano motor at full speed —
 > the gears will skip.** The default speed is a safe **50 %**; raise it carefully.
 
 ## Features
@@ -27,6 +37,15 @@ supports **multiple hubs**, each added as its own device.
 - 🏎️ **Speed control** — a live slider (1–100%); defaults to a gear-safe 50%.
 - 📶 **Connected** binary sensor — shows the live Bluetooth connection status.
 - 🔋 **Battery** sensor — the hub's battery level in percent, as the hub reports it.
+- 🚦 **Hub alerts** — low voltage, high current, low signal strength and over
+  power, as the hub itself reports them.
+- 💡 **Hub light** — colour, brightness and a blink effect for the status light on the hub.
+- 🔘 **Hub button** — presses of the button on the hub as an automation trigger.
+- 🐢 **Soft start** — optionally ramp the motor up, so a train does not spin its wheels.
+- ⏻ **Switch off** — power the hub down from Home Assistant.
+- ⚡ **Voltage and current** sensors, and from those an estimate of the
+  **remaining charge** and **runtime** of the batteries.
+- 🎯 **Hold speed** — raise the motor power as the batteries run down.
 - ➕ **Multiple devices** — add as many hubs as you like, one config entry each.
 - 🔁 **Auto‑reconnect** — re‑establishes the link when the hub comes back in range.
 - 🎚️ **Live device controls** — motor port, direction (Reverse toggle) and
