@@ -153,3 +153,46 @@ def switch_off_hub() -> bytes:
     """Build a command that makes the hub power itself down."""
     body = bytes([HUB_ID, MSG_HUB_ACTIONS, HUB_ACTION_SWITCH_OFF])
     return bytes([len(body) + 1]) + body
+
+
+# --- Hub alerts (message type 0x03) -----------------------------------------
+# Section 3.6.
+MSG_HUB_ALERTS = 0x03
+HUB_ALERT_LOW_VOLTAGE = 0x01
+HUB_ALERT_HIGH_CURRENT = 0x02
+HUB_ALERT_LOW_SIGNAL_STRENGTH = 0x03
+HUB_ALERT_OVER_POWER = 0x04
+HUB_ALERT_OP_ENABLE_UPDATES = 0x01
+HUB_ALERT_OP_REQUEST_UPDATES = 0x03
+HUB_ALERT_OP_UPDATE = 0x04
+HUB_ALERT_STATUS_OK = 0x00
+HUB_ALERT_STATUS_ALERT = 0xFF
+
+
+def _hub_alert(alert: int, operation: int) -> bytes:
+    """Build a downstream Hub Alerts message."""
+    body = bytes([HUB_ID, MSG_HUB_ALERTS, alert & 0xFF, operation & 0xFF])
+    return bytes([len(body) + 1]) + body
+
+
+def enable_alert_updates(alert: int) -> bytes:
+    """Build a command making the hub report changes of ``alert``."""
+    return _hub_alert(alert, HUB_ALERT_OP_ENABLE_UPDATES)
+
+
+def request_alert(alert: int) -> bytes:
+    """Build a command asking the hub for the current state of ``alert``."""
+    return _hub_alert(alert, HUB_ALERT_OP_REQUEST_UPDATES)
+
+
+def parse_alert(data: bytes) -> tuple[int, bool] | None:
+    """Return ``(alert type, active)`` from an upstream alert message.
+
+    An update is ``[length, hub id, 0x03, type, 0x04, status]`` with status
+    ``0x00`` (OK) or ``0xFF`` (alert). Anything else yields ``None``.
+    """
+    if len(data) < 6 or data[2] != MSG_HUB_ALERTS or data[4] != HUB_ALERT_OP_UPDATE:
+        return None
+    if data[5] not in (HUB_ALERT_STATUS_OK, HUB_ALERT_STATUS_ALERT):
+        return None
+    return data[3], data[5] == HUB_ALERT_STATUS_ALERT

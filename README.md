@@ -89,6 +89,7 @@ That's the only setup question. Everything else is a **live control on the devic
 | **Connection** (switch) | Connect / disconnect the hub. |
 | **Switch off** (button) | Power the hub down to save its batteries. Switch it back on with its own button. |
 | **Connected** (binary sensor) | Live Bluetooth connection status. |
+| **Low voltage**, **High current**, **Low signal strength**, **Over power** (binary sensors) | The hub's own alerts, for example a stalled motor or nearly empty batteries. |
 | **Battery** (sensor) | Battery level in percent. Keeps the last reported value while the hub is off. |
 
 > [!CAUTION]

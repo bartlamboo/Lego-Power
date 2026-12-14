@@ -48,6 +48,18 @@
     "binary_sensor": {
       "connected": {
         "name": "Connected"
+      },
+      "low_voltage": {
+        "name": "Low voltage"
+      },
+      "high_current": {
+        "name": "High current"
+      },
+      "low_signal_strength": {
+        "name": "Low signal strength"
+      },
+      "over_power": {
+        "name": "Over power"
       }
     },
     "button": {

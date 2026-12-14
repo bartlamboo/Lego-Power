@@ -23,6 +23,14 @@ _LOGGER = logging.getLogger(__name__)
 # How many times bleak-retry-connector retries a single connection attempt.
 _CONNECT_ATTEMPTS = 3
 
+# The alerts worth watching on a battery powered hub with a motor.
+HUB_ALERTS = (
+    lego.HUB_ALERT_LOW_VOLTAGE,
+    lego.HUB_ALERT_HIGH_CURRENT,
+    lego.HUB_ALERT_LOW_SIGNAL_STRENGTH,
+    lego.HUB_ALERT_OVER_POWER,
+)
+
 
 class LegoPowerConnectionError(Exception):
     """Raised when the hub cannot be reached over Bluetooth."""
@@ -56,6 +64,8 @@ class LegoPowerHub:
         self._should_stay_connected = False
         self._callbacks: set[Callable[[], None]] = set()
         self._battery_level: int | None = None
+        # Hub alerts as last reported: alert type -> active.
+        self._alerts: dict[int, bool] = {}
         # What the hub says is plugged into each port: port id -> IO type id.
         self._attached: dict[int, int] = {}
 
@@ -92,6 +102,10 @@ class LegoPowerHub:
         off is exactly when the last known level is worth seeing.
         """
         return self._battery_level
+
+    def alert(self, alert: int) -> bool | None:
+        """Return whether ``alert`` is active, or None if never reported."""
+        return self._alerts.get(alert)
 
     @property
     def should_stay_connected(self) -> bool:
@@ -237,26 +251,32 @@ class LegoPowerHub:
                     exc_info=True,
                 )
             else:
-                # Ask for the battery level now and on every change. Hubs
-                # only answer once notifications are on, hence the `else`.
-                # Not being able to read it must never break motor control.
+                # Ask for the current state and for updates on every change.
+                # Hubs only answer once notifications are on, hence the
+                # `else`. Not being able to read this must never break motor
+                # control.
                 try:
-                    for message in (
-                        lego.enable_battery_updates(),
-                        lego.request_battery_level(),
-                    ):
+                    for message in self._subscriptions():
                         await client.write_gatt_char(
                             LEGO_HUB_CHARACTERISTIC_UUID, message, response=False
                         )
                 except (BleakError, asyncio.TimeoutError):
                     _LOGGER.debug(
-                        "Could not request the battery level of %s",
+                        "Could not subscribe to hub updates of %s",
                         self.address,
                         exc_info=True,
                     )
 
         _LOGGER.debug("Connected to LEGO hub %s (%s)", self.name, self.address)
         self._notify()
+
+    @staticmethod
+    def _subscriptions() -> list[bytes]:
+        """Return the messages that make the hub report its state."""
+        messages = [lego.enable_battery_updates(), lego.request_battery_level()]
+        for alert in HUB_ALERTS:
+            messages += [lego.enable_alert_updates(alert), lego.request_alert(alert)]
+        return messages
 
     async def async_connect_safe(self) -> None:
         """Attempt to connect, swallowing connection errors."""
@@ -338,7 +358,7 @@ class LegoPowerHub:
     def _handle_notification(self, _sender: int, data: bytearray) -> None:
         """Handle inbound notifications from the hub.
 
-        Battery level updates and port attach/detach events are interpreted;
+        Battery level, hub alerts and port attach/detach events are interpreted;
         the other payloads just keep the link active.
         """
         _LOGGER.debug("Notification from %s: %s", self.address, data.hex())
@@ -347,6 +367,13 @@ class LegoPowerHub:
         if level is not None and level != self._battery_level:
             self._battery_level = level
             self._notify()
+            return
+
+        alert = lego.parse_alert(message)
+        if alert is not None:
+            if self._alerts.get(alert[0]) != alert[1]:
+                self._alerts[alert[0]] = alert[1]
+                self._notify()
             return
 
         attached = lego.parse_attached_io(message)
