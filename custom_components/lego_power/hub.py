@@ -144,6 +144,11 @@ class LegoPowerHub:
         # Typical current while driving (mA), learnt from the running motor.
         self._drive_current: float | None = None
         self._drive_current_at = 0.0
+        # The same as electrical power (mW), for when the speed is held.
+        self._drive_power: float | None = None
+        # Set when speed, direction or speed holding changed: what was learnt
+        # belongs to the old setting, so the next reading replaces it.
+        self._drive_relearn = False
         self._started_at = 0.0
         # Whether the status light was put into RGB mode on this connection.
         self._light_in_rgb_mode = False
@@ -172,6 +177,7 @@ class LegoPowerHub:
         self._hold_speed = bool(hold)
         if self.is_running:
             await self._apply_power()
+        self._drive_setting_changed()
         self._notify()
 
     @property
@@ -321,12 +327,20 @@ class LegoPowerHub:
         driving. Deliberately not the current of this moment: that made the
         figure start absurdly high at standstill and during a soft start,
         and race down afterwards.
+
+        With the speed held it is different. The motor power is raised as
+        the voltage drops, so the train takes a constant electrical power
+        and an ever larger current. Dividing by today's current would then
+        promise too much; instead the energy still in the batteries (charge
+        times the voltage they give over their remaining life) is divided by
+        the power the train takes.
         """
-        if (
-            self._remaining_charge is None
-            or self._drive_current is None
-            or self._drive_current <= 0
-        ):
+        if self._remaining_charge is None:
+            return None
+        if self._hold_speed and self._drive_power:
+            energy = self._remaining_charge * battery.REFERENCE_VOLTAGE_MV / 1000
+            return energy / self._drive_power
+        if self._drive_current is None or self._drive_current <= 0:
             return None
         return self._remaining_charge / self._drive_current
 
@@ -364,16 +378,30 @@ class LegoPowerHub:
                 self._remaining_charge = max(0.0, self._remaining_charge - used)
         self._charge_sample = (now, current)
 
+    def _drive_setting_changed(self) -> None:
+        """Note that the train will now take a different current."""
+        if self._running:
+            self._drive_relearn = True
+            self._started_at = time.monotonic()
+
     def _learn_drive_current(self, current: float) -> None:
         """Follow the current while the motor has been running for a while."""
         now = time.monotonic()
         if not self._running or now - self._started_at < _DRIVE_SETTLE_SECONDS:
             return
-        if self._drive_current is None:
+        power = current * self.voltage / 1000 if self.voltage else None
+        if self._drive_current is None or self._drive_relearn:
             self._drive_current = current
+            self._drive_power = power
+            self._drive_relearn = False
         else:
             weight = min(1.0, (now - self._drive_current_at) / _DRIVE_CURRENT_SECONDS)
             self._drive_current += (current - self._drive_current) * weight
+            if power is not None:
+                if self._drive_power is None:
+                    self._drive_power = power
+                else:
+                    self._drive_power += (power - self._drive_power) * weight
         self._drive_current_at = now
 
     def _update_battery_estimate(self) -> None:
@@ -580,6 +608,7 @@ class LegoPowerHub:
         self._speed = self._clamp_speed(speed)
         if self.is_running:
             await self._apply_power()
+        self._drive_setting_changed()
         self._notify()
 
     def set_reverse_value(self, reverse: bool) -> None:
@@ -591,6 +620,7 @@ class LegoPowerHub:
         self.reverse = bool(reverse)
         if self.is_running:
             await self._apply_power()
+        self._drive_setting_changed()
         self._notify()
 
     def set_brake_on_stop_value(self, brake: bool) -> None:

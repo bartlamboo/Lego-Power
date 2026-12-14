@@ -97,7 +97,7 @@ That's the only setup question. Everything else is a **live control on the devic
 | **Hub button** (event) | Fires `pressed` / `released` for the button on the hub itself, to use as an automation trigger. |
 | **Voltage**, **Current** (sensors) | Battery voltage and the current drawn, from the hub's built-in sensors. |
 | **Remaining charge** (sensor) | Estimated charge left in the batteries. Built from the hub's voltage and current sensors rather than its battery percentage: the voltage is corrected for load with the pack's measured internal resistance and looked up on a discharge curve, and in between the current is counted. |
-| **Estimated runtime** (sensor) | Hours of driving left: **Remaining charge** over **Driving current**. A rough guide; it cannot see use while disconnected (for example with the remote control). |
+| **Estimated runtime** (sensor) | Hours of driving left: **Remaining charge** over **Driving current**. With **Hold speed** on, the train takes a constant power and a growing current, so the remaining energy is divided by that power instead, which gives a shorter and more honest figure. A rough guide; it cannot see use while disconnected (for example with the remote control). |
 | **Driving current** (sensor) | Typical current while the motor runs, learnt as you drive. |
 | **Battery type** (select) | Rechargeable (NiMH) or alkaline. The two lose voltage very differently, and the hub cannot tell them apart. |
 | **Batteries replaced** (button) | Sets the remaining charge to full. Usually not needed: a clear jump up in voltage is recognised by itself. |
