@@ -84,6 +84,8 @@ class LegoPowerHub:
         self._alerts: dict[int, bool] = {}
         # What the hub says is plugged into each port: port id -> IO type id.
         self._attached: dict[int, int] = {}
+        # Ports the hub has explicitly reported as empty.
+        self._detached: set[int] = set()
 
     @staticmethod
     def _clamp_speed(value: int) -> int:
@@ -265,11 +267,13 @@ class LegoPowerHub:
     def _select_motor_port(self) -> bool:
         """Move to the port a motor is on when the configured one is empty.
 
-        Only an *empty* port is corrected. A port with something else on it
-        (LEGO lights are driven with the same power command) was chosen on
-        purpose and is left alone, as is a motor that is running.
+        Only a port the hub has reported as *empty* is corrected. The hub
+        announces its ports one message at a time, so "not heard about yet"
+        must not count as empty. A port with something else on it (LEGO
+        lights are driven with the same power command) was chosen on purpose
+        and is left alone, as is a motor that is running.
         """
-        if self._running or self.port in self._attached:
+        if self._running or self.port not in self._detached:
             return False
         motors = sorted(
             port
@@ -335,6 +339,7 @@ class LegoPowerHub:
             self._should_stay_connected = True
             # The hub announces every port again after each connect.
             self._attached.clear()
+            self._detached.clear()
 
             try:
                 await client.start_notify(
@@ -496,7 +501,9 @@ class LegoPowerHub:
             port, event, io_type = attached
             if event == lego.IO_EVENT_DETACHED:
                 self._attached.pop(port, None)
+                self._detached.add(port)
             elif io_type is not None:
                 self._attached[port] = io_type
+                self._detached.discard(port)
             self._select_motor_port()
             self._notify()
