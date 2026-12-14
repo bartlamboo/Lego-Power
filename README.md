@@ -93,6 +93,9 @@ That's the only setup question. Everything else is a **live control on the devic
 | **Low voltage**, **High current**, **Low signal strength**, **Over power** (binary sensors) | The hub's own alerts, for example a stalled motor or nearly empty batteries. |
 | **Hub light** (light) | Colour and brightness of the status light on the hub, with a **blink** effect to use as a warning (for example on a low battery). |
 | **Hub button** (event) | Fires `pressed` / `released` for the button on the hub itself, to use as an automation trigger. |
+| **Voltage**, **Current** (sensors) | Battery voltage and the current drawn, from the hub's built-in sensors. |
+| **Estimated runtime** (sensor) | Hours the batteries last at the present consumption: battery level times **Battery capacity**, over the current averaged across the last two minutes. A rough guide. |
+| **Battery capacity** (number) | Capacity in mAh the runtime estimate assumes (default 800). |
 | **Battery** (sensor) | Battery level in percent. Keeps the last reported value while the hub is off. |
 
 > [!CAUTION]

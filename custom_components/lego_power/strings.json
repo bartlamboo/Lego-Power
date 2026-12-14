@@ -46,6 +46,9 @@
       },
       "ramp_time": {
         "name": "Soft start"
+      },
+      "battery_capacity": {
+        "name": "Battery capacity"
       }
     },
     "binary_sensor": {
@@ -94,6 +97,11 @@
             }
           }
         }
+      }
+    },
+    "sensor": {
+      "estimated_runtime": {
+        "name": "Estimated runtime"
       }
     }
   }

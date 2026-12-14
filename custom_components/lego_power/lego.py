@@ -12,6 +12,8 @@ which is the universal way to drive a basic motor on any Powered Up port.
 
 from __future__ import annotations
 
+import struct
+
 # Common message fields.
 HUB_ID = 0x00
 MSG_PORT_OUTPUT_COMMAND = 0x81
@@ -145,6 +147,8 @@ IO_EVENT_ATTACHED_VIRTUAL = 0x02
 # "NOT guaranteed up to date"; only the types named there are used here.
 IO_TYPE_MOTOR = 0x0001
 IO_TYPE_TRAIN_MOTOR = 0x0002
+IO_TYPE_VOLTAGE = 0x0014
+IO_TYPE_CURRENT = 0x0015
 IO_TYPE_RGB_LIGHT = 0x0017
 IO_TYPE_EXTERNAL_TACHO_MOTOR = 0x0026
 IO_TYPE_INTERNAL_TACHO_MOTOR = 0x0027
@@ -237,14 +241,16 @@ RGB_LIGHT_MODE_RGB = 0x01
 MSG_PORT_INPUT_FORMAT_SETUP = 0x41
 
 
-def set_port_mode(port: int, mode: int) -> bytes:
+def set_port_mode(
+    port: int, mode: int, *, delta: int = 1, notify: bool = False
+) -> bytes:
     """Build a Port Input Format Setup (Single) message, section 3.22.
 
-    Puts ``port`` into ``mode`` without asking for value notifications
-    (delta interval 1, notifications disabled).
+    Puts ``port`` into ``mode``. With ``notify`` the hub reports the value
+    whenever it has changed by ``delta`` raw steps.
     """
     body = bytes([HUB_ID, MSG_PORT_INPUT_FORMAT_SETUP, port & 0xFF, mode & 0xFF])
-    body += (1).to_bytes(4, "little") + bytes([0x00])
+    body += max(1, int(delta)).to_bytes(4, "little") + bytes([0x01 if notify else 0x00])
     return bytes([len(body) + 1]) + body
 
 
@@ -252,3 +258,57 @@ def set_rgb_light(port: int, red: int, green: int, blue: int) -> bytes:
     """Build a command setting an RGB light to a colour (0, 0, 0 is off)."""
     rgb = bytes(max(0, min(255, int(value))) for value in (red, green, blue))
     return _write_direct_mode_data(port, RGB_LIGHT_MODE_RGB, rgb)
+
+
+# --- Reading sensors --------------------------------------------------------
+# A sensor describes itself: sections 3.21 (request) and 3.25 (answer) give
+# the raw range, the range in SI units and how a value is encoded. Using
+# those instead of fixed conversion factors keeps this independent of the
+# hub model.
+MSG_PORT_MODE_INFORMATION_REQUEST = 0x22
+MSG_PORT_MODE_INFORMATION = 0x44
+MSG_PORT_VALUE_SINGLE = 0x45
+MODE_INFO_RAW = 0x01
+MODE_INFO_SI = 0x03
+MODE_INFO_VALUE_FORMAT = 0x80
+
+
+def request_mode_info(port: int, mode: int, info: int) -> bytes:
+    """Build a Port Mode Information Request."""
+    body = bytes(
+        [HUB_ID, MSG_PORT_MODE_INFORMATION_REQUEST, port & 0xFF, mode & 0xFF, info]
+    )
+    return bytes([len(body) + 1]) + body
+
+
+def parse_mode_info(data: bytes) -> tuple[int, int, int, bytes] | None:
+    """Return ``(port, mode, info type, payload)`` from a mode information message."""
+    if len(data) < 6 or data[2] != MSG_PORT_MODE_INFORMATION:
+        return None
+    return data[3], data[4], data[5], bytes(data[6:])
+
+
+def parse_range(payload: bytes) -> tuple[float, float] | None:
+    """Return ``(min, max)`` from a RAW or SI range payload (two floats)."""
+    if len(payload) < 8:
+        return None
+    return struct.unpack("<ff", payload[:8])
+
+
+def parse_port_value(data: bytes) -> tuple[int, bytes] | None:
+    """Return ``(port, value bytes)`` from a Port Value (Single) message."""
+    if len(data) < 5 or data[2] != MSG_PORT_VALUE_SINGLE:
+        return None
+    return data[3], bytes(data[4:])
+
+
+def decode_value(value: bytes, dataset_type: int) -> float | None:
+    """Decode the first dataset of a port value (section 3.26.2).
+
+    ``dataset_type`` is 0 (8 bit), 1 (16 bit), 2 (32 bit) or 3 (float).
+    """
+    formats = {0: "<b", 1: "<h", 2: "<i", 3: "<f"}
+    fmt = formats.get(dataset_type)
+    if fmt is None or len(value) < struct.calcsize(fmt):
+        return None
+    return float(struct.unpack(fmt, value[: struct.calcsize(fmt)])[0])

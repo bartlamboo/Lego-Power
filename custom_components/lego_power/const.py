@@ -50,3 +50,10 @@ MAX_SPEED = 100
 DEFAULT_RAMP_TIME = 0.0
 MIN_RAMP_TIME = 0.0
 MAX_RAMP_TIME = 10.0
+
+# Battery capacity used for the runtime estimate, in mAh. A City Hub takes
+# six AAA cells; what they deliver under a motor load varies a lot, so this is
+# adjustable on the device page.
+DEFAULT_BATTERY_CAPACITY = 800
+MIN_BATTERY_CAPACITY = 100
+MAX_BATTERY_CAPACITY = 5000

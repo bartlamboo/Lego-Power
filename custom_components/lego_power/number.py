@@ -9,9 +9,11 @@ from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 
 from . import LegoPowerConfigEntry
 from .const import (
+    MAX_BATTERY_CAPACITY,
     MAX_PORT,
     MAX_RAMP_TIME,
     MAX_SPEED,
+    MIN_BATTERY_CAPACITY,
     MIN_PORT,
     MIN_RAMP_TIME,
     MIN_SPEED,
@@ -31,6 +33,7 @@ async def async_setup_entry(
             LegoPowerSpeedNumber(hub),
             LegoPowerPortNumber(hub),
             LegoPowerRampTimeNumber(hub),
+            LegoPowerBatteryCapacityNumber(hub),
         ]
     )
 
@@ -143,4 +146,39 @@ class LegoPowerRampTimeNumber(LegoPowerEntity, RestoreNumber):
     async def async_set_native_value(self, value: float) -> None:
         """Update the soft start time."""
         self._hub.set_ramp_time(value)
+        self.async_write_ha_state()
+
+
+class LegoPowerBatteryCapacityNumber(LegoPowerEntity, RestoreNumber):
+    """Battery capacity the runtime estimate is based on, in mAh."""
+
+    _attr_translation_key = "battery_capacity"
+    _attr_icon = "mdi:battery-heart-variant"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_native_min_value = MIN_BATTERY_CAPACITY
+    _attr_native_max_value = MAX_BATTERY_CAPACITY
+    _attr_native_step = 50
+    _attr_native_unit_of_measurement = "mAh"
+    _attr_mode = NumberMode.BOX
+
+    def __init__(self, hub) -> None:
+        """Initialise the battery capacity setting."""
+        super().__init__(hub)
+        self._attr_unique_id = f"{hub.address}_battery_capacity"
+
+    @property
+    def native_value(self) -> float:
+        """Return the configured capacity."""
+        return self._hub.battery_capacity
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the last capacity set by the user, if any."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_number_data()
+        if last is not None and last.native_value is not None:
+            self._hub.set_battery_capacity(last.native_value)
+
+    async def async_set_native_value(self, value: float) -> None:
+        """Update the capacity."""
+        self._hub.set_battery_capacity(value)
         self.async_write_ha_state()

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 import logging
+import time
 
 from bleak.exc import BleakError
 from bleak_retry_connector import (
@@ -17,6 +18,7 @@ from homeassistant.core import HomeAssistant
 
 from . import lego
 from .const import (
+    DEFAULT_BATTERY_CAPACITY,
     DEFAULT_RAMP_TIME,
     LEGO_HUB_CHARACTERISTIC_UUID,
     MAX_RAMP_TIME,
@@ -30,8 +32,19 @@ _LOGGER = logging.getLogger(__name__)
 # How many times bleak-retry-connector retries a single connection attempt.
 _CONNECT_ATTEMPTS = 3
 
+# The hub's own sensors that are read: IO type -> name used in this module.
+_ANALOG_SENSORS = {lego.IO_TYPE_VOLTAGE: "voltage", lego.IO_TYPE_CURRENT: "current"}
+_ANALOG_INFOS = (lego.MODE_INFO_RAW, lego.MODE_INFO_SI, lego.MODE_INFO_VALUE_FORMAT)
+# A value is reported when it has moved by this fraction of its raw range.
+_ANALOG_DELTA_FRACTION = 1 / 200
+# The motor current changes many times a second; pass it on this often at most.
+_ANALOG_NOTIFY_SECONDS = 2.0
+# Time constant of the average current behind the runtime estimate.
+_CURRENT_AVERAGE_SECONDS = 120.0
+
 # How long to wait for the hub's first answers before asking again.
 _RETRY_SECONDS = 3
+_RETRY_ATTEMPTS = 3
 
 # Time between two power steps of a soft start. Short enough to look smooth,
 # long enough not to flood the Bluetooth link.
@@ -90,6 +103,12 @@ class LegoPowerHub:
         self._attached: dict[int, int] = {}
         # Ports the hub has explicitly reported as empty.
         self._detached: set[int] = set()
+        # Self-description and last value of the hub's sensors, per port.
+        self._analog: dict[int, dict] = {}
+        self._analog_notified = 0.0
+        self._battery_capacity = float(DEFAULT_BATTERY_CAPACITY)
+        self._average_current: float | None = None
+        self._average_current_at = 0.0
         # Whether the status light was put into RGB mode on this connection.
         self._light_in_rgb_mode = False
 
@@ -147,6 +166,118 @@ class LegoPowerHub:
             await self._write(lego.set_port_mode(port, lego.RGB_LIGHT_MODE_RGB))
             self._light_in_rgb_mode = True
         await self._write(lego.set_rgb_light(port, red, green, blue))
+
+    def _analog_value(self, name: str) -> float | None:
+        for sensor in self._analog.values():
+            if sensor["name"] == name:
+                return sensor["value"]
+        return None
+
+    @property
+    def voltage(self) -> float | None:
+        """Return the battery voltage in the hub's SI unit (mV), if known."""
+        return self._analog_value("voltage")
+
+    @property
+    def current(self) -> float | None:
+        """Return the current drawn in the hub's SI unit (mA), if known."""
+        return self._analog_value("current")
+
+    @property
+    def battery_capacity(self) -> float:
+        """Return the battery capacity assumed for the runtime estimate (mAh)."""
+        return self._battery_capacity
+
+    def set_battery_capacity(self, capacity: float) -> None:
+        """Set the battery capacity assumed for the runtime estimate (mAh)."""
+        self._battery_capacity = float(capacity)
+        self._notify()
+
+    @property
+    def estimated_runtime(self) -> float | None:
+        """Return the hours the batteries last at the present consumption.
+
+        An estimate, no more: remaining charge is taken as the reported
+        battery percentage of the configured capacity, and divided by the
+        current averaged over the last couple of minutes. It therefore
+        answers "how long at this pace", and is much longer at standstill.
+        """
+        if (
+            self._battery_level is None
+            or self._average_current is None
+            or self._average_current <= 0
+        ):
+            return None
+        remaining = self._battery_capacity * self._battery_level / 100
+        return remaining / self._average_current
+
+    def _update_average_current(self, current: float) -> None:
+        now = time.monotonic()
+        if self._average_current is None:
+            self._average_current = current
+        else:
+            elapsed = now - self._average_current_at
+            weight = min(1.0, elapsed / _CURRENT_AVERAGE_SECONDS)
+            self._average_current += (current - self._average_current) * weight
+        self._average_current_at = now
+
+    def _send_soon(self, messages: list[bytes]) -> None:
+        """Send messages from a notification callback, which cannot await."""
+
+        async def _send() -> None:
+            try:
+                for message in messages:
+                    await self._write(message)
+            except LegoPowerConnectionError:
+                _LOGGER.debug("Could not send to %s", self.address, exc_info=True)
+
+        self.hass.async_create_task(_send())
+
+    def _missing_analog_requests(self) -> list[bytes]:
+        """Return requests for sensor descriptions that have not arrived."""
+        return [
+            lego.request_mode_info(port, 0, info)
+            for port, sensor in self._analog.items()
+            for info in _ANALOG_INFOS
+            if info not in sensor["info"]
+        ]
+
+    def _handle_mode_info(self, port: int, mode: int, info: int, payload: bytes) -> None:
+        sensor = self._analog.get(port)
+        if sensor is None or mode != 0 or info not in _ANALOG_INFOS:
+            return
+        if info == lego.MODE_INFO_VALUE_FORMAT:
+            if len(payload) < 2:
+                return
+            sensor["info"][info] = payload[1]
+        else:
+            value_range = lego.parse_range(payload)
+            if value_range is None or value_range[0] == value_range[1]:
+                return
+            sensor["info"][info] = value_range
+        if not sensor["subscribed"] and all(i in sensor["info"] for i in _ANALOG_INFOS):
+            raw_min, raw_max = sensor["info"][lego.MODE_INFO_RAW]
+            delta = round(abs(raw_max - raw_min) * _ANALOG_DELTA_FRACTION)
+            sensor["subscribed"] = True
+            self._send_soon([lego.set_port_mode(port, 0, delta=delta, notify=True)])
+
+    def _handle_port_value(self, port: int, value: bytes) -> bool:
+        sensor = self._analog.get(port)
+        if sensor is None or not all(i in sensor["info"] for i in _ANALOG_INFOS):
+            return False
+        raw = lego.decode_value(value, sensor["info"][lego.MODE_INFO_VALUE_FORMAT])
+        if raw is None:
+            return False
+        raw_min, raw_max = sensor["info"][lego.MODE_INFO_RAW]
+        si_min, si_max = sensor["info"][lego.MODE_INFO_SI]
+        sensor["value"] = si_min + (raw - raw_min) * (si_max - si_min) / (raw_max - raw_min)
+        if sensor["name"] == "current":
+            self._update_average_current(sensor["value"])
+        now = time.monotonic()
+        if now - self._analog_notified >= _ANALOG_NOTIFY_SECONDS:
+            self._analog_notified = now
+            self._notify()
+        return True
 
     def alert(self, alert: int) -> bool | None:
         """Return whether ``alert`` is active, or None if never reported."""
@@ -352,6 +483,7 @@ class LegoPowerHub:
             # The hub announces every port again after each connect.
             self._attached.clear()
             self._detached.clear()
+            self._analog.clear()
             self._light_in_rgb_mode = False
             self._button_pressed = None
 
@@ -394,17 +526,24 @@ class LegoPowerHub:
         Bluetooth proxy, where two of four alerts stayed unknown until the
         next connection.
         """
-        await asyncio.sleep(_RETRY_SECONDS)
-        messages = [
-            lego.request_alert(alert) for alert in HUB_ALERTS if alert not in self._alerts
-        ]
-        if self._battery_level is None:
-            messages.append(lego.request_battery_level())
-        try:
-            for message in messages:
-                await self._write(message)
-        except LegoPowerConnectionError:
-            _LOGGER.debug("Could not repeat the requests to %s", self.address)
+        for _ in range(_RETRY_ATTEMPTS):
+            await asyncio.sleep(_RETRY_SECONDS)
+            messages = [
+                lego.request_alert(alert)
+                for alert in HUB_ALERTS
+                if alert not in self._alerts
+            ]
+            if self._battery_level is None:
+                messages.append(lego.request_battery_level())
+            messages += self._missing_analog_requests()
+            if not messages:
+                return
+            try:
+                for message in messages:
+                    await self._write(message)
+            except LegoPowerConnectionError:
+                _LOGGER.debug("Could not repeat the requests to %s", self.address)
+                return
 
     @staticmethod
     def _subscriptions() -> list[bytes]:
@@ -506,8 +645,8 @@ class LegoPowerHub:
     def _handle_notification(self, _sender: int, data: bytearray) -> None:
         """Handle inbound notifications from the hub.
 
-        Battery level, the hub button, hub alerts and port attach/detach events
-        are interpreted;
+        Battery level, the hub button, hub alerts, port attach/detach events
+        and the hub's voltage and current sensors are interpreted;
         the other payloads just keep the link active.
         """
         _LOGGER.debug("Notification from %s: %s", self.address, data.hex())
@@ -529,6 +668,16 @@ class LegoPowerHub:
                     callback(pressed)
             return
 
+        value = lego.parse_port_value(message)
+        if value is not None:
+            self._handle_port_value(*value)
+            return
+
+        mode_info = lego.parse_mode_info(message)
+        if mode_info is not None:
+            self._handle_mode_info(*mode_info)
+            return
+
         alert = lego.parse_alert(message)
         if alert is not None:
             if self._alerts.get(alert[0]) != alert[1]:
@@ -542,8 +691,19 @@ class LegoPowerHub:
             if event == lego.IO_EVENT_DETACHED:
                 self._attached.pop(port, None)
                 self._detached.add(port)
+                self._analog.pop(port, None)
             elif io_type is not None:
                 self._attached[port] = io_type
                 self._detached.discard(port)
+                if io_type in _ANALOG_SENSORS and port not in self._analog:
+                    self._analog[port] = {
+                        "name": _ANALOG_SENSORS[io_type],
+                        "info": {},
+                        "subscribed": False,
+                        "value": None,
+                    }
+                    self._send_soon(
+                        [lego.request_mode_info(port, 0, i) for i in _ANALOG_INFOS]
+                    )
             self._select_motor_port()
             self._notify()
