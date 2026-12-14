@@ -85,7 +85,15 @@
     },
     "light": {
       "hub_light": {
-        "name": "Hub light"
+        "name": "Hub light",
+        "state_attributes": {
+          "effect": {
+            "state": {
+              "blink": "Blink",
+              "off": "Off"
+            }
+          }
+        }
       }
     }
   }
