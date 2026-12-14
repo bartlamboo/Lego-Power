@@ -35,6 +35,9 @@
       },
       "brake": {
         "name": "Brake on stop"
+      },
+      "hold_speed": {
+        "name": "Hold speed"
       }
     },
     "number": {
@@ -111,6 +114,9 @@
       },
       "drive_current": {
         "name": "Driving current"
+      },
+      "motor_power": {
+        "name": "Motor power"
       }
     },
     "select": {

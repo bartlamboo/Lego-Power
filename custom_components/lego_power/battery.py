@@ -41,6 +41,11 @@ CHEMISTRIES = [CHEMISTRY_NIMH, CHEMISTRY_ALKALINE]
 # Hubs with replaceable batteries (City, Technic, Boost Move) take six cells.
 CELLS = 6
 
+# Voltage a speed setting refers to when the speed is held: six cells at the
+# 1.2 V they give for most of their life. "50 %" then means half of 7.2 V at
+# the motor, whatever the batteries happen to deliver at that moment.
+REFERENCE_VOLTAGE_MV = CELLS * 1200.0
+
 # Open circuit voltage per cell (V) -> state of charge (0..1), ascending.
 _CURVES: dict[str, tuple[tuple[float, float], ...]] = {
     CHEMISTRY_NIMH: (

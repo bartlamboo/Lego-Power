@@ -39,6 +39,12 @@ _ANALOG_INFOS = (lego.MODE_INFO_RAW, lego.MODE_INFO_SI, lego.MODE_INFO_VALUE_FOR
 _ANALOG_DELTA_FRACTION = 1 / 200
 # The motor current changes many times a second; pass it on this often at most.
 _ANALOG_NOTIFY_SECONDS = 2.0
+# Speed holding: the voltage is smoothed over this long, and the motor power
+# is corrected at most this often. More power draws more current, which pulls
+# the voltage down further; going slowly keeps that from swinging.
+_MOTOR_VOLTAGE_SECONDS = 5.0
+_HOLD_SPEED_SECONDS = 2.0
+
 # Time constant of the typical driving current behind the runtime estimate.
 _DRIVE_CURRENT_SECONDS = 300.0
 # The first seconds after starting are a ramp, not the driving current.
@@ -121,6 +127,11 @@ class LegoPowerHub:
         self._analog: dict[int, dict] = {}
         self._analog_notified = 0.0
         self._battery_capacity = float(DEFAULT_BATTERY_CAPACITY)
+        self._hold_speed = False
+        # Battery voltage as the motor sees it, smoothed over a few seconds.
+        self._motor_voltage: float | None = None
+        self._motor_voltage_at = 0.0
+        self._power_adjusted_at = 0.0
         self._chemistry = battery.CHEMISTRY_NIMH
         # Estimated charge left in the batteries (mAh); see battery.py.
         self._remaining_charge: float | None = None
@@ -148,9 +159,44 @@ class LegoPowerHub:
         return self._speed
 
     @property
+    def hold_speed(self) -> bool:
+        """Return True when the power is adjusted to hold the speed."""
+        return self._hold_speed
+
+    def set_hold_speed_value(self, hold: bool) -> None:
+        """Set speed holding without sending anything to the hub."""
+        self._hold_speed = bool(hold)
+
+    async def async_set_hold_speed(self, hold: bool) -> None:
+        """Switch speed holding, applying it live if the motor is running."""
+        self._hold_speed = bool(hold)
+        if self.is_running:
+            await self._apply_power()
+        self._notify()
+
+    @property
+    def applied_power(self) -> int:
+        """Return the power last sent to the motor (-100..100)."""
+        return self._applied_power
+
+    @property
     def signed_power(self) -> int:
-        """Return the motor power (-100..100) including direction."""
-        return -self._speed if self.reverse else self._speed
+        """Return the motor power (-100..100) including direction.
+
+        A motor without speed regulation gets a share of the battery
+        voltage, so it slows down as the batteries empty. With speed holding
+        on, the share is raised as the voltage drops (and lowered on fresh
+        batteries), so the motor keeps seeing the same voltage for as long
+        as the batteries can deliver it.
+        """
+        power = float(self._speed)
+        if self._hold_speed and self._motor_voltage:
+            power = min(
+                float(MAX_SPEED),
+                power * battery.REFERENCE_VOLTAGE_MV / self._motor_voltage,
+            )
+        power = max(1, round(power))
+        return -power if self.reverse else power
 
     @property
     def connected(self) -> bool:
@@ -284,6 +330,29 @@ class LegoPowerHub:
             return None
         return self._remaining_charge / self._drive_current
 
+    def _follow_voltage(self, voltage: float) -> None:
+        """Track the battery voltage and keep the speed if asked to."""
+        now = time.monotonic()
+        if self._motor_voltage is None:
+            self._motor_voltage = voltage
+        else:
+            weight = min(1.0, (now - self._motor_voltage_at) / _MOTOR_VOLTAGE_SECONDS)
+            self._motor_voltage += (voltage - self._motor_voltage) * weight
+        self._motor_voltage_at = now
+
+        if (
+            not self._hold_speed
+            or not self._running
+            or (self._ramp_task is not None and not self._ramp_task.done())
+            or now - self._power_adjusted_at < _HOLD_SPEED_SECONDS
+        ):
+            return
+        target = self.signed_power
+        if target != self._applied_power:
+            self._power_adjusted_at = now
+            self._applied_power = target
+            self._send_soon([lego.set_motor_power(self.port, target)])
+
     def _count_charge(self, current: float) -> None:
         """Take the charge used since the previous current reading off."""
         now = time.monotonic()
@@ -407,6 +476,8 @@ class LegoPowerHub:
         if sensor["name"] == "current":
             self._count_charge(sensor["value"])
             self._learn_drive_current(sensor["value"])
+        else:
+            self._follow_voltage(sensor["value"])
         self._update_battery_estimate()
         now = time.monotonic()
         if now - self._analog_notified >= _ANALOG_NOTIFY_SECONDS:
@@ -620,6 +691,7 @@ class LegoPowerHub:
             self._detached.clear()
             self._analog.clear()
             self._charge_sample = None
+            self._motor_voltage = None
             self._pair = None
             self._voltage_soc = None
             self._connected_at = time.monotonic()

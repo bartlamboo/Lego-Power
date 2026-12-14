@@ -7,11 +7,13 @@ from typing import Any
 from homeassistant.components.switch import SwitchEntity
 from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.helpers.restore_state import RestoreEntity
 
 from . import LegoPowerConfigEntry
 from .entity import LegoPowerEntity
+from .hub import LegoPowerConnectionError
 
 
 async def async_setup_entry(
@@ -27,6 +29,7 @@ async def async_setup_entry(
             LegoPowerConnectionSwitch(hub),
             LegoPowerReverseSwitch(hub),
             LegoPowerBrakeSwitch(hub),
+            LegoPowerHoldSpeedSwitch(hub),
         ]
     )
 
@@ -146,3 +149,47 @@ class LegoPowerBrakeSwitch(LegoPowerEntity, SwitchEntity, RestoreEntity):
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Float (coast) when the motor stops."""
         await self._hub.async_set_brake_on_stop(False)
+
+
+class LegoPowerHoldSpeedSwitch(LegoPowerEntity, SwitchEntity, RestoreEntity):
+    """Keep the speed constant while the batteries run down.
+
+    The motor power is raised as the battery voltage drops, so the speed
+    setting keeps meaning the same thing until the batteries can no longer
+    deliver it.
+    """
+
+    _attr_translation_key = "hold_speed"
+    _attr_icon = "mdi:speedometer-medium"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, hub) -> None:
+        """Initialise the hold speed toggle."""
+        super().__init__(hub)
+        self._attr_unique_id = f"{hub.address}_hold_speed"
+
+    @property
+    def is_on(self) -> bool:
+        """Return True when the speed is held."""
+        return self._hub.hold_speed
+
+    async def async_added_to_hass(self) -> None:
+        """Restore the last choice of the user, if any."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_state()
+        if last is not None and last.state in ("on", "off"):
+            self._hub.set_hold_speed_value(last.state == "on")
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        """Hold the speed."""
+        try:
+            await self._hub.async_set_hold_speed(True)
+        except LegoPowerConnectionError as err:
+            raise HomeAssistantError(str(err)) from err
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        """Go back to a fixed motor power."""
+        try:
+            await self._hub.async_set_hold_speed(False)
+        except LegoPowerConnectionError as err:
+            raise HomeAssistantError(str(err)) from err

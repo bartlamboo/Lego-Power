@@ -34,6 +34,7 @@ async def async_setup_entry(
             LegoPowerBatterySensor(hub),
             LegoPowerVoltageSensor(hub),
             LegoPowerCurrentSensor(hub),
+            LegoPowerMotorPowerSensor(hub),
             LegoPowerRemainingChargeSensor(hub),
             LegoPowerDriveCurrentSensor(hub),
             LegoPowerRuntimeSensor(hub),
@@ -225,3 +226,31 @@ class LegoPowerDriveCurrentSensor(LegoPowerEntity, RestoreSensor):
         value = self._hub.drive_current
         return None if value is None else round(value)
 
+
+class LegoPowerMotorPowerSensor(LegoPowerEntity, SensorEntity):
+    """Power actually sent to the motor.
+
+    Differs from the speed setting during a soft start and while the speed
+    is being held against a dropping battery voltage.
+    """
+
+    _attr_translation_key = "motor_power"
+    _attr_icon = "mdi:engine"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = PERCENTAGE
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, hub) -> None:
+        """Initialise the motor power sensor."""
+        super().__init__(hub)
+        self._attr_unique_id = f"{hub.address}_motor_power"
+
+    @property
+    def available(self) -> bool:
+        """Return True while connected."""
+        return self._hub.connected
+
+    @property
+    def native_value(self) -> int:
+        """Return the motor power in percent (negative in reverse)."""
+        return self._hub.applied_power
