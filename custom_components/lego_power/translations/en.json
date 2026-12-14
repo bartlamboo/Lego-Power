@@ -43,6 +43,9 @@
       },
       "port": {
         "name": "Motor port"
+      },
+      "ramp_time": {
+        "name": "Soft start"
       }
     },
     "binary_sensor": {

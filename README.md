@@ -83,6 +83,7 @@ That's the only setup question. Everything else is a **live control on the devic
 | --- | --- |
 | **Motor** (switch) | Run / stop the motor. |
 | **Speed** (number) | Run speed, 1–100 %. Defaults to a gear‑safe **50 %**. |
+| **Soft start** (number) | Seconds to go from standstill to the set speed, so a train does not spin its wheels. **0** (default) starts at once. |
 | **Reverse** (switch) | Off = forward, on = reverse direction. |
 | **Brake on stop** (switch) | Off = float/coast, on = brake/hold when stopped. |
 | **Motor port** (number) | Hub port the motor is on (**A=0, B=1, C=2, D=3**). Corrected automatically when the chosen port is empty and a motor is found on another one. |

@@ -44,3 +44,9 @@ MIN_PORT = 0
 MAX_PORT = 63
 MIN_SPEED = 1
 MAX_SPEED = 100
+
+# Soft start: seconds to go from standstill to the set speed. 0 disables it,
+# which is the behaviour from before this option existed.
+DEFAULT_RAMP_TIME = 0.0
+MIN_RAMP_TIME = 0.0
+MAX_RAMP_TIME = 10.0

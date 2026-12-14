@@ -16,12 +16,23 @@ from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 
 from . import lego
-from .const import LEGO_HUB_CHARACTERISTIC_UUID, MAX_SPEED, MIN_SPEED
+from .const import (
+    DEFAULT_RAMP_TIME,
+    LEGO_HUB_CHARACTERISTIC_UUID,
+    MAX_RAMP_TIME,
+    MAX_SPEED,
+    MIN_RAMP_TIME,
+    MIN_SPEED,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
 # How many times bleak-retry-connector retries a single connection attempt.
 _CONNECT_ATTEMPTS = 3
+
+# Time between two power steps of a soft start. Short enough to look smooth,
+# long enough not to flood the Bluetooth link.
+_RAMP_STEP_SECONDS = 0.1
 
 # The alerts worth watching on a battery powered hub with a motor.
 HUB_ALERTS = (
@@ -65,6 +76,10 @@ class LegoPowerHub:
         self._callbacks: set[Callable[[], None]] = set()
         self._button_callbacks: set[Callable[[bool], None]] = set()
         self._battery_level: int | None = None
+        # Soft start: the power last sent to the motor and the running ramp.
+        self._ramp_time = DEFAULT_RAMP_TIME
+        self._applied_power = 0
+        self._ramp_task: asyncio.Task[None] | None = None
         # Hub alerts as last reported: alert type -> active.
         self._alerts: dict[int, bool] = {}
         # What the hub says is plugged into each port: port id -> IO type id.
@@ -153,6 +168,58 @@ class LegoPowerHub:
         for callback in list(self._callbacks):
             callback()
 
+    @property
+    def ramp_time(self) -> float:
+        """Return the soft start time in seconds (0 = off)."""
+        return self._ramp_time
+
+    def set_ramp_time(self, seconds: float) -> None:
+        """Set the soft start time; applies from the next change of power."""
+        self._ramp_time = max(MIN_RAMP_TIME, min(MAX_RAMP_TIME, float(seconds)))
+        self._notify()
+
+    def _cancel_ramp(self) -> None:
+        """Stop a soft start that is still under way."""
+        if self._ramp_task is not None:
+            self._ramp_task.cancel()
+            self._ramp_task = None
+
+    async def _apply_power(self) -> None:
+        """Bring the motor to the configured power, gradually if asked to.
+
+        A motor without speed regulation (a train motor has no tacho) jumps
+        straight to the requested power and spins its wheels. The hub cannot
+        ramp such a motor itself, so the power is stepped up from here.
+        """
+        self._cancel_ramp()
+        target = self.signed_power
+        start = self._applied_power
+        span = abs(target - start)
+        # Scale the time to the distance: the full ramp time is for going
+        # from standstill to the set speed, a small speed change is quicker
+        # and a reversal passes through zero and takes twice as long.
+        seconds = self._ramp_time * span / max(abs(target), abs(start), 1)
+        steps = round(seconds / _RAMP_STEP_SECONDS)
+        if steps <= 1:
+            await self._write(lego.set_motor_power(self.port, target))
+            self._applied_power = target
+            return
+        self._ramp_task = self.hass.async_create_task(
+            self._ramp(self.port, start, target, steps)
+        )
+
+    async def _ramp(self, port: int, start: int, target: int, steps: int) -> None:
+        """Step the motor power from ``start`` to ``target``."""
+        try:
+            for step in range(1, steps + 1):
+                power = round(start + (target - start) * step / steps)
+                await self._write(lego.set_motor_power(port, power))
+                self._applied_power = power
+                if step < steps:
+                    await asyncio.sleep(_RAMP_STEP_SECONDS)
+        except LegoPowerConnectionError as err:
+            _LOGGER.debug("Soft start on %s interrupted: %s", self.address, err)
+
     def set_speed_value(self, speed: int) -> None:
         """Set the run speed without sending anything to the hub."""
         self._speed = self._clamp_speed(speed)
@@ -161,7 +228,7 @@ class LegoPowerHub:
         """Set the run speed, applying it live if the motor is running."""
         self._speed = self._clamp_speed(speed)
         if self.is_running:
-            await self._write(lego.set_motor_power(self.port, self.signed_power))
+            await self._apply_power()
         self._notify()
 
     def set_reverse_value(self, reverse: bool) -> None:
@@ -172,7 +239,7 @@ class LegoPowerHub:
         """Set the direction, re-applying live if the motor is running."""
         self.reverse = bool(reverse)
         if self.is_running:
-            await self._write(lego.set_motor_power(self.port, self.signed_power))
+            await self._apply_power()
         self._notify()
 
     def set_brake_on_stop_value(self, brake: bool) -> None:
@@ -228,10 +295,12 @@ class LegoPowerHub:
         was_running = self.is_running
         if was_running:
             # Stop the old port first so it does not keep spinning.
+            self._cancel_ramp()
             await self._write(lego.stop_motor(self.port, brake=self.brake_on_stop))
+            self._applied_power = 0
         self.port = new_port
         if was_running:
-            await self._write(lego.set_motor_power(self.port, self.signed_power))
+            await self._apply_power()
         self._notify()
 
     async def async_connect(self) -> None:
@@ -319,6 +388,8 @@ class LegoPowerHub:
     async def async_disconnect(self) -> None:
         """Stop the motor and disconnect, and stay disconnected."""
         self._should_stay_connected = False
+        self._cancel_ramp()
+        self._applied_power = 0
         async with self._lock:
             client = self._client
             self._client = None
@@ -343,13 +414,15 @@ class LegoPowerHub:
         if running:
             if not self.connected:
                 await self.async_connect()
-            await self._write(lego.set_motor_power(self.port, self.signed_power))
+            await self._apply_power()
             self._running = True
         else:
+            self._cancel_ramp()
             if self.connected:
                 await self._write(
                     lego.stop_motor(self.port, brake=self.brake_on_stop)
                 )
+            self._applied_power = 0
             self._running = False
         self._notify()
 
@@ -359,7 +432,9 @@ class LegoPowerHub:
         The hub drops the link itself; it is picked up again as soon as it
         is switched on by hand and starts advertising.
         """
+        self._cancel_ramp()
         await self._write(lego.switch_off_hub())
+        self._applied_power = 0
         self._running = False
         self._notify()
 
@@ -380,6 +455,8 @@ class LegoPowerHub:
     def _handle_disconnect(self, _client: BleakClientWithServiceCache) -> None:
         """Handle an unexpected disconnect from the hub."""
         _LOGGER.debug("LEGO hub %s disconnected", self.address)
+        self._cancel_ramp()
+        self._applied_power = 0
         self._client = None
         self._running = False
         self._notify()
