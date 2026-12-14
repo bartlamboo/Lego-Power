@@ -30,6 +30,9 @@ _LOGGER = logging.getLogger(__name__)
 # How many times bleak-retry-connector retries a single connection attempt.
 _CONNECT_ATTEMPTS = 3
 
+# How long to wait for the hub's first answers before asking again.
+_RETRY_SECONDS = 3
+
 # Time between two power steps of a soft start. Short enough to look smooth,
 # long enough not to flood the Bluetooth link.
 _RAMP_STEP_SECONDS = 0.1
@@ -379,6 +382,27 @@ class LegoPowerHub:
 
         _LOGGER.debug("Connected to LEGO hub %s (%s)", self.name, self.address)
         self._notify()
+        self.hass.async_create_task(self._async_request_missing())
+
+    async def _async_request_missing(self) -> None:
+        """Ask once more for anything the hub has not reported yet.
+
+        The answers to the first requests arrive in one burst right after
+        connecting and some get lost on the way: seen on a City Hub behind a
+        Bluetooth proxy, where two of four alerts stayed unknown until the
+        next connection.
+        """
+        await asyncio.sleep(_RETRY_SECONDS)
+        messages = [
+            lego.request_alert(alert) for alert in HUB_ALERTS if alert not in self._alerts
+        ]
+        if self._battery_level is None:
+            messages.append(lego.request_battery_level())
+        try:
+            for message in messages:
+                await self._write(message)
+        except LegoPowerConnectionError:
+            _LOGGER.debug("Could not repeat the requests to %s", self.address)
 
     @staticmethod
     def _subscriptions() -> list[bytes]:
