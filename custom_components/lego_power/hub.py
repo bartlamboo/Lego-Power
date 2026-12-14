@@ -78,6 +78,7 @@ class LegoPowerHub:
         self._should_stay_connected = False
         self._callbacks: set[Callable[[], None]] = set()
         self._button_callbacks: set[Callable[[bool], None]] = set()
+        self._button_pressed: bool | None = None
         self._battery_level: int | None = None
         # Soft start: the power last sent to the motor and the running ramp.
         self._ramp_time = DEFAULT_RAMP_TIME
@@ -352,6 +353,7 @@ class LegoPowerHub:
             self._attached.clear()
             self._detached.clear()
             self._light_in_rgb_mode = False
+            self._button_pressed = None
 
             try:
                 await client.start_notify(
@@ -518,8 +520,13 @@ class LegoPowerHub:
 
         pressed = lego.parse_button(message)
         if pressed is not None:
-            for callback in list(self._button_callbacks):
-                callback(pressed)
+            # The hub answers the subscription with the current state. That
+            # first report is not a press or a release, so it only sets the
+            # baseline; after that every change is passed on.
+            previous, self._button_pressed = self._button_pressed, pressed
+            if previous is not None and previous != pressed:
+                for callback in list(self._button_callbacks):
+                    callback(pressed)
             return
 
         alert = lego.parse_alert(message)
