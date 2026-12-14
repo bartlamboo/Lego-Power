@@ -492,7 +492,7 @@ class LegoPowerHub:
             except LegoPowerConnectionError:
                 _LOGGER.debug("Could not send to %s", self.address, exc_info=True)
 
-        self.hass.async_create_task(_send())
+        self.hass.async_create_background_task(_send(), "lego_power send")
 
     def _missing_analog_requests(self) -> list[bytes]:
         """Return requests for sensor descriptions that have not arrived."""
@@ -614,8 +614,8 @@ class LegoPowerHub:
             await self._write(lego.set_motor_power(self.port, target))
             self._applied_power = target
             return
-        self._ramp_task = self.hass.async_create_task(
-            self._ramp(self.port, start, target, steps)
+        self._ramp_task = self.hass.async_create_background_task(
+            self._ramp(self.port, start, target, steps), "lego_power soft start"
         )
 
     async def _ramp(self, port: int, start: int, target: int, steps: int) -> None:
@@ -788,8 +788,16 @@ class LegoPowerHub:
 
         _LOGGER.debug("Connected to LEGO hub %s (%s)", self.name, self.address)
         self._notify()
-        self.hass.async_create_task(self._async_request_missing())
-        self.hass.async_create_task(self._async_poll_current(client))
+        # Background tasks: Home Assistant waits for ordinary tasks before it
+        # considers itself started, and the polling loop below never ends.
+        # As an ordinary task it kept the whole instance in its start-up
+        # phase for the five minutes that phase is allowed to take.
+        self.hass.async_create_background_task(
+            self._async_request_missing(), "lego_power request missing"
+        )
+        self.hass.async_create_background_task(
+            self._async_poll_current(client), "lego_power poll current"
+        )
 
     async def _async_poll_current(self, client: BleakClientWithServiceCache) -> None:
         """Ask for the current regularly for as long as this connection lasts."""
@@ -932,7 +940,9 @@ class LegoPowerHub:
         self._running = False
         self._notify()
         if self._should_stay_connected:
-            self.hass.async_create_task(self.async_connect_safe())
+            self.hass.async_create_background_task(
+                self.async_connect_safe(), "lego_power reconnect"
+            )
 
     def _handle_notification(self, _sender: int, data: bytearray) -> None:
         """Handle inbound notifications from the hub.

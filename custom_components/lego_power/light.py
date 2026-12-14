@@ -117,7 +117,9 @@ class LegoPowerHubLight(LegoPowerEntity, LightEntity):
         self._stop_blinking()
         await self._send(True)
         if self._attr_effect == EFFECT_BLINK:
-            self._blink_task = self.hass.async_create_task(self._blink())
+            self._blink_task = self.hass.async_create_background_task(
+                self._blink(), "lego_power blink"
+            )
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         """Switch the hub light off, which also ends a blink effect."""

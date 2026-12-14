@@ -79,7 +79,9 @@ async def async_setup_entry(
     ) -> None:
         """Reconnect automatically when the hub starts advertising again."""
         if hub.should_stay_connected and not hub.connected:
-            hass.async_create_task(hub.async_connect_safe())
+            hass.async_create_background_task(
+                hub.async_connect_safe(), "lego_power reconnect"
+            )
 
     entry.async_on_unload(
         bluetooth.async_register_callback(
