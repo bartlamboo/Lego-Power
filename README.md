@@ -112,7 +112,7 @@ That's the only setup question. Everything else is a **live control on the devic
 | **Switch off** (button) | Power the hub down to save its batteries. Switch it back on with its own button. |
 | **Connected** (binary sensor) | Live Bluetooth connection status. |
 | **Low voltage**, **High current**, **Low signal strength**, **Over power** (binary sensors) | The hub's own alerts, for example a stalled motor or nearly empty batteries. |
-| **Hub light** (light) | Colour and brightness of the status light on the hub, with a **blink** effect to use as a warning (for example on a low battery). |
+| **Hub light** (light) | Colour and brightness of the status light on the hub, with a **blink** effect to use as a warning (for example on a low battery). A City Hub switches the light off by itself when its button is pressed; Home Assistant is not told and keeps showing the last colour. |
 | **Hub button** (event) | Fires `pressed` / `released` for the button on the hub itself, to use as an automation trigger. |
 | **Voltage**, **Current** (sensors) | Battery voltage and the current drawn, from the hub's built-in sensors. |
 | **Remaining charge** (sensor) | Estimated charge left in the batteries. Built from the hub's voltage and current sensors rather than its battery percentage: the voltage is corrected for load with the pack's measured internal resistance and looked up on a discharge curve, and in between the current is counted. |
