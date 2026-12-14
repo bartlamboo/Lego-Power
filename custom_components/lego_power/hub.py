@@ -16,7 +16,7 @@ from bleak_retry_connector import (
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 
-from . import lego
+from . import battery, lego
 from .const import (
     DEFAULT_BATTERY_CAPACITY,
     DEFAULT_RAMP_TIME,
@@ -39,8 +39,16 @@ _ANALOG_INFOS = (lego.MODE_INFO_RAW, lego.MODE_INFO_SI, lego.MODE_INFO_VALUE_FOR
 _ANALOG_DELTA_FRACTION = 1 / 200
 # The motor current changes many times a second; pass it on this often at most.
 _ANALOG_NOTIFY_SECONDS = 2.0
-# Time constant of the average current behind the runtime estimate.
-_CURRENT_AVERAGE_SECONDS = 60.0
+# Time constant of the typical driving current behind the runtime estimate.
+_DRIVE_CURRENT_SECONDS = 300.0
+# The first seconds after starting are a ramp, not the driving current.
+_DRIVE_SETTLE_SECONDS = 5.0
+# The voltage reading is averaged over this long before it is looked up.
+_VOLTAGE_SOC_SECONDS = 20.0
+# After connecting, cells that rested show a voltage that collapses within
+# seconds once they are loaded again (measured: 6.9 V falling to 6.3 V in
+# fifteen seconds at 23 mA). Wait this long before trusting the reading.
+_VOLTAGE_SETTLE_SECONDS = 20.0
 # Longest gap between two current readings that still counts as measured.
 # After a longer silence the consumption in between is unknown, not assumed.
 _CHARGE_GAP_SECONDS = 30.0
@@ -113,12 +121,19 @@ class LegoPowerHub:
         self._analog: dict[int, dict] = {}
         self._analog_notified = 0.0
         self._battery_capacity = float(DEFAULT_BATTERY_CAPACITY)
-        self._average_current: float | None = None
-        self._average_current_at = 0.0
-        # Charge taken from the batteries since they were last replaced (mAh),
-        # counted from the measured current.
-        self._consumed_charge = 0.0
+        self._chemistry = battery.CHEMISTRY_NIMH
+        # Estimated charge left in the batteries (mAh); see battery.py.
+        self._remaining_charge: float | None = None
         self._charge_sample: tuple[float, float] | None = None
+        self._resistance = battery.DEFAULT_RESISTANCE
+        self._pair: tuple[float, float, float] | None = None  # time, mV, mA
+        self._voltage_soc: float | None = None
+        self._voltage_soc_at = 0.0
+        self._connected_at = 0.0
+        # Typical current while driving (mA), learnt from the running motor.
+        self._drive_current: float | None = None
+        self._drive_current_at = 0.0
+        self._started_at = 0.0
         # Whether the status light was put into RGB mode on this connection.
         self._light_in_rgb_mode = False
 
@@ -204,61 +219,140 @@ class LegoPowerHub:
         self._notify()
 
     @property
-    def consumed_charge(self) -> float:
-        """Return the charge used since the batteries were replaced (mAh)."""
-        return self._consumed_charge
+    def chemistry(self) -> str:
+        """Return the cell chemistry the estimate assumes."""
+        return self._chemistry
 
-    def set_consumed_charge(self, charge: float) -> None:
-        """Set the charge used so far, e.g. when restoring after a restart."""
-        self._consumed_charge = max(0.0, float(charge))
+    def set_chemistry(self, chemistry: str) -> None:
+        """Set the cell chemistry; the estimate starts over from the voltage."""
+        if chemistry not in battery.CHEMISTRIES or chemistry == self._chemistry:
+            return
+        self._chemistry = chemistry
+        self._remaining_charge = None
+        self._voltage_soc = None
+        self._notify()
 
-    def reset_consumed_charge(self) -> None:
-        """Start counting from full again: the batteries were replaced."""
-        self._consumed_charge = 0.0
+    def restore_chemistry(self, chemistry: str) -> None:
+        """Set the chemistry after a restart, keeping the stored estimate."""
+        if chemistry in battery.CHEMISTRIES:
+            self._chemistry = chemistry
+
+    @property
+    def remaining_charge(self) -> float | None:
+        """Return the estimated charge left in the batteries (mAh)."""
+        return self._remaining_charge
+
+    def set_remaining_charge(self, charge: float) -> None:
+        """Carry on from a stored estimate, e.g. after a restart."""
+        self._remaining_charge = max(0.0, min(self._battery_capacity, float(charge)))
+
+    def batteries_replaced(self) -> None:
+        """Assume full batteries from now on."""
+        self._remaining_charge = self._battery_capacity
         self._charge_sample = None
         self._notify()
 
     @property
+    def resistance(self) -> float:
+        """Return the learnt resistance of the battery pack in ohm."""
+        return self._resistance
+
+    @property
+    def drive_current(self) -> float | None:
+        """Return the typical current while driving (mA), once learnt."""
+        return self._drive_current
+
+    def set_drive_current(self, current: float) -> None:
+        """Carry on from a stored driving current, e.g. after a restart."""
+        if current > 0:
+            self._drive_current = float(current)
+
+    @property
     def estimated_runtime(self) -> float | None:
-        """Return the hours the batteries last at the present consumption.
+        """Return the hours of driving the batteries still have in them.
 
-        Remaining charge is the configured capacity minus what was measured
-        going out since the batteries were replaced, divided by the current
-        averaged over the last minute. So it answers "how long at this
-        pace", and is much longer at standstill.
-
-        The hub's battery percentage is deliberately not used: it follows
-        the voltage, which sags under load and stays flat for most of a
-        rechargeable cell's discharge. Measured on six NiMH AAA: 100 % at
-        rest and 18 % a minute later under load, on nearly empty cells.
-
-        What it cannot see: use while not connected (for example with the
-        remote control) and batteries that were not full when counting began.
+        The estimated remaining charge over the typical current while
+        driving. Deliberately not the current of this moment: that made the
+        figure start absurdly high at standstill and during a soft start,
+        and race down afterwards.
         """
-        if self._average_current is None or self._average_current <= 0:
+        if (
+            self._remaining_charge is None
+            or self._drive_current is None
+            or self._drive_current <= 0
+        ):
             return None
-        remaining = max(0.0, self._battery_capacity - self._consumed_charge)
-        return remaining / self._average_current
+        return self._remaining_charge / self._drive_current
 
     def _count_charge(self, current: float) -> None:
-        """Add the charge used since the previous current reading."""
+        """Take the charge used since the previous current reading off."""
         now = time.monotonic()
-        if self._charge_sample is not None:
+        if self._charge_sample is not None and self._remaining_charge is not None:
             then, previous = self._charge_sample
             elapsed = now - then
             if 0 < elapsed <= _CHARGE_GAP_SECONDS:
-                self._consumed_charge += max(0.0, previous) * elapsed / 3600
+                used = max(0.0, previous) * elapsed / 3600
+                self._remaining_charge = max(0.0, self._remaining_charge - used)
         self._charge_sample = (now, current)
 
-    def _update_average_current(self, current: float) -> None:
+    def _learn_drive_current(self, current: float) -> None:
+        """Follow the current while the motor has been running for a while."""
         now = time.monotonic()
-        if self._average_current is None:
-            self._average_current = current
+        if not self._running or now - self._started_at < _DRIVE_SETTLE_SECONDS:
+            return
+        if self._drive_current is None:
+            self._drive_current = current
         else:
-            elapsed = now - self._average_current_at
-            weight = min(1.0, elapsed / _CURRENT_AVERAGE_SECONDS)
-            self._average_current += (current - self._average_current) * weight
-        self._average_current_at = now
+            weight = min(1.0, (now - self._drive_current_at) / _DRIVE_CURRENT_SECONDS)
+            self._drive_current += (current - self._drive_current) * weight
+        self._drive_current_at = now
+
+    def _update_battery_estimate(self) -> None:
+        """Bring the remaining charge in line with voltage and current."""
+        voltage, current = self.voltage, self.current
+        if voltage is None or current is None:
+            return
+        now = time.monotonic()
+
+        # 1. Learn the pack resistance from a jump in the current.
+        if self._pair is not None:
+            then, previous_mv, previous_ma = self._pair
+            if now - then <= battery.RESISTANCE_STEP_SECONDS:
+                measured = battery.resistance_from_step(
+                    (previous_mv, previous_ma), (voltage, current)
+                )
+                if measured is not None:
+                    self._resistance += (measured - self._resistance) * 0.3
+                    self._pair = (now, voltage, current)
+            else:
+                self._pair = (now, voltage, current)
+        else:
+            self._pair = (now, voltage, current)
+
+        # 2 + 3. Voltage without load, looked up on the discharge curve.
+        soc = battery.state_of_charge(
+            self._chemistry,
+            battery.open_circuit_cell_voltage(voltage, current, self._resistance),
+        )
+        if self._voltage_soc is None:
+            self._voltage_soc = soc
+        else:
+            weight = min(1.0, (now - self._voltage_soc_at) / _VOLTAGE_SOC_SECONDS)
+            self._voltage_soc += (soc - self._voltage_soc) * weight
+        self._voltage_soc_at = now
+        if now - self._connected_at < _VOLTAGE_SETTLE_SECONDS:
+            return
+
+        by_voltage = self._battery_capacity * self._voltage_soc
+        if self._remaining_charge is None:
+            # Nothing known yet: the voltage is the best there is.
+            self._remaining_charge = by_voltage
+        elif by_voltage > self._remaining_charge + battery.REPLACED_STEP * self._battery_capacity:
+            # Far more than was left: fresh batteries went in.
+            self._remaining_charge = by_voltage
+        elif self._voltage_soc < battery.KNEE and by_voltage < self._remaining_charge:
+            # Near empty the voltage is telling, and it says less is left.
+            self._remaining_charge = by_voltage
 
     def _send_soon(self, messages: list[bytes]) -> None:
         """Send messages from a notification callback, which cannot await."""
@@ -312,7 +406,8 @@ class LegoPowerHub:
         sensor["value"] = si_min + (raw - raw_min) * (si_max - si_min) / (raw_max - raw_min)
         if sensor["name"] == "current":
             self._count_charge(sensor["value"])
-            self._update_average_current(sensor["value"])
+            self._learn_drive_current(sensor["value"])
+        self._update_battery_estimate()
         now = time.monotonic()
         if now - self._analog_notified >= _ANALOG_NOTIFY_SECONDS:
             self._analog_notified = now
@@ -525,7 +620,9 @@ class LegoPowerHub:
             self._detached.clear()
             self._analog.clear()
             self._charge_sample = None
-            self._average_current = None
+            self._pair = None
+            self._voltage_soc = None
+            self._connected_at = time.monotonic()
             self._light_in_rgb_mode = False
             self._button_pressed = None
 
@@ -654,10 +751,10 @@ class LegoPowerHub:
             if not self.connected:
                 await self.async_connect()
             await self._apply_power()
+            if not self._running:
+                self._started_at = time.monotonic()
             self._running = True
-            self._average_current = None
         else:
-            self._average_current = None
             self._cancel_ramp()
             if self.connected:
                 await self._write(

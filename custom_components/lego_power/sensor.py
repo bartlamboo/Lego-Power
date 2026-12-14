@@ -34,7 +34,8 @@ async def async_setup_entry(
             LegoPowerBatterySensor(hub),
             LegoPowerVoltageSensor(hub),
             LegoPowerCurrentSensor(hub),
-            LegoPowerConsumedChargeSensor(hub),
+            LegoPowerRemainingChargeSensor(hub),
+            LegoPowerDriveCurrentSensor(hub),
             LegoPowerRuntimeSensor(hub),
         ]
     )
@@ -118,10 +119,10 @@ class LegoPowerCurrentSensor(LegoPowerEntity, SensorEntity):
 
 
 class LegoPowerRuntimeSensor(LegoPowerEntity, SensorEntity):
-    """Estimated time the batteries last at the present consumption.
+    """Estimated driving time the batteries still have in them.
 
-    Capacity minus the charge counted since the batteries were replaced,
-    over the average current of the last minute. Rough by nature.
+    The estimated remaining charge over the typical current while driving.
+    Rough by nature.
     """
 
     _attr_translation_key = "estimated_runtime"
@@ -147,36 +148,80 @@ class LegoPowerRuntimeSensor(LegoPowerEntity, SensorEntity):
         return None if value is None else round(value, 2)
 
 
-class LegoPowerConsumedChargeSensor(LegoPowerEntity, RestoreSensor):
-    """Charge taken from the batteries since they were last replaced.
+class LegoPowerRemainingChargeSensor(LegoPowerEntity, RestoreSensor):
+    """Estimated charge left in the batteries.
 
-    Counted from the measured current, and kept across restarts. Reset it
-    with the "Batteries replaced" button.
+    From the load-corrected voltage and the counted current; how is
+    explained in battery.py. Kept across restarts.
     """
 
-    _attr_translation_key = "consumed_charge"
-    _attr_icon = "mdi:battery-minus-variant"
-    _attr_state_class = SensorStateClass.TOTAL
+    _attr_translation_key = "remaining_charge"
+    _attr_icon = "mdi:battery-heart-variant"
+    _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_native_unit_of_measurement = "mAh"
     _attr_suggested_display_precision = 0
     _attr_entity_category = EntityCategory.DIAGNOSTIC
 
     def __init__(self, hub) -> None:
-        """Initialise the consumed charge counter."""
+        """Initialise the remaining charge sensor."""
         super().__init__(hub)
-        self._attr_unique_id = f"{hub.address}_consumed_charge"
+        self._attr_unique_id = f"{hub.address}_remaining_charge"
 
     async def async_added_to_hass(self) -> None:
-        """Carry on from the value before the restart."""
+        """Carry on from the estimate before the restart."""
         await super().async_added_to_hass()
         last = await self.async_get_last_sensor_data()
         if last is not None and last.native_value is not None:
             try:
-                self._hub.set_consumed_charge(float(last.native_value))
+                self._hub.set_remaining_charge(float(last.native_value))
             except (TypeError, ValueError):
                 pass
 
     @property
-    def native_value(self) -> float:
-        """Return the charge used so far in mAh."""
-        return round(self._hub.consumed_charge, 1)
+    def available(self) -> bool:
+        """Return True once there is an estimate."""
+        return self._hub.remaining_charge is not None
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the estimated remaining charge in mAh."""
+        value = self._hub.remaining_charge
+        return None if value is None else round(value, 1)
+
+
+class LegoPowerDriveCurrentSensor(LegoPowerEntity, RestoreSensor):
+    """Typical current while driving, which the runtime estimate divides by."""
+
+    _attr_translation_key = "drive_current"
+    _attr_device_class = SensorDeviceClass.CURRENT
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = UnitOfElectricCurrent.MILLIAMPERE
+    _attr_suggested_display_precision = 0
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+
+    def __init__(self, hub) -> None:
+        """Initialise the driving current sensor."""
+        super().__init__(hub)
+        self._attr_unique_id = f"{hub.address}_drive_current"
+
+    async def async_added_to_hass(self) -> None:
+        """Carry on from the value learnt before the restart."""
+        await super().async_added_to_hass()
+        last = await self.async_get_last_sensor_data()
+        if last is not None and last.native_value is not None:
+            try:
+                self._hub.set_drive_current(float(last.native_value))
+            except (TypeError, ValueError):
+                pass
+
+    @property
+    def available(self) -> bool:
+        """Return True once the train has driven long enough to learn it."""
+        return self._hub.drive_current is not None
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the typical driving current in mA."""
+        value = self._hub.drive_current
+        return None if value is None else round(value)
+

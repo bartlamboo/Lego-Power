@@ -106,8 +106,20 @@
       "estimated_runtime": {
         "name": "Estimated runtime"
       },
-      "consumed_charge": {
-        "name": "Consumed charge"
+      "remaining_charge": {
+        "name": "Remaining charge"
+      },
+      "drive_current": {
+        "name": "Driving current"
+      }
+    },
+    "select": {
+      "battery_type": {
+        "name": "Battery type",
+        "state": {
+          "nimh": "Rechargeable (NiMH)",
+          "alkaline": "Alkaline"
+        }
       }
     }
   }

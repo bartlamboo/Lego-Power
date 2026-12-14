@@ -56,7 +56,8 @@ class LegoPowerSwitchOffButton(LegoPowerEntity, ButtonEntity):
 class LegoPowerBatteriesReplacedButton(LegoPowerEntity, ButtonEntity):
     """Tells the integration that fresh or recharged batteries are in.
 
-    Starts the consumed charge, and with it the runtime estimate, from full.
+    Sets the estimated remaining charge to the full capacity. Not needed
+    when the voltage already shows it: a jump up is recognised by itself.
     """
 
     _attr_translation_key = "batteries_replaced"
@@ -70,4 +71,4 @@ class LegoPowerBatteriesReplacedButton(LegoPowerEntity, ButtonEntity):
 
     async def async_press(self) -> None:
         """Start counting from full."""
-        self._hub.reset_consumed_charge()
+        self._hub.batteries_replaced()

@@ -94,9 +94,11 @@ That's the only setup question. Everything else is a **live control on the devic
 | **Hub light** (light) | Colour and brightness of the status light on the hub, with a **blink** effect to use as a warning (for example on a low battery). |
 | **Hub button** (event) | Fires `pressed` / `released` for the button on the hub itself, to use as an automation trigger. |
 | **Voltage**, **Current** (sensors) | Battery voltage and the current drawn, from the hub's built-in sensors. |
-| **Consumed charge** (sensor) | Charge taken from the batteries since they were last replaced, counted from the measured current. |
-| **Estimated runtime** (sensor) | Hours the batteries last at the present consumption: **Battery capacity** minus **Consumed charge**, over the current averaged across the last minute. It cannot see use while disconnected (for example with the remote control). A rough guide. |
-| **Batteries replaced** (button) | Press after putting in fresh or recharged batteries: the count starts from full again. |
+| **Remaining charge** (sensor) | Estimated charge left in the batteries. Built from the hub's voltage and current sensors rather than its battery percentage: the voltage is corrected for load with the pack's measured internal resistance and looked up on a discharge curve, and in between the current is counted. |
+| **Estimated runtime** (sensor) | Hours of driving left: **Remaining charge** over **Driving current**. A rough guide; it cannot see use while disconnected (for example with the remote control). |
+| **Driving current** (sensor) | Typical current while the motor runs, learnt as you drive. |
+| **Battery type** (select) | Rechargeable (NiMH) or alkaline. The two lose voltage very differently, and the hub cannot tell them apart. |
+| **Batteries replaced** (button) | Sets the remaining charge to full. Usually not needed: a clear jump up in voltage is recognised by itself. |
 | **Battery capacity** (number) | Capacity in mAh the runtime estimate assumes (default 800). |
 | **Battery** (sensor) | Battery level in percent. Keeps the last reported value while the hub is off. |
 
