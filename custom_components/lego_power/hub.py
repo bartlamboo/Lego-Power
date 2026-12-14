@@ -45,8 +45,16 @@ _ANALOG_NOTIFY_SECONDS = 2.0
 _MOTOR_VOLTAGE_SECONDS = 5.0
 _HOLD_SPEED_SECONDS = 2.0
 
-# Time constant of the typical driving current behind the runtime estimate.
+# Time constant of the typical driving current behind the runtime estimate,
+# and the shorter one used for a minute after the speed setting changed.
 _DRIVE_CURRENT_SECONDS = 300.0
+_DRIVE_RELEARN_TIME_CONSTANT = 15.0
+_DRIVE_RELEARN_SECONDS = 60.0
+# A reading only counts as driving when it is this far above what the hub
+# takes at standstill. Without it a stale or idle reading taken while the
+# motor was switched on dragged the figure down to the idle current.
+_DRIVE_MARGIN_MA = 40.0
+_IDLE_CURRENT_SECONDS = 30.0
 # The first seconds after starting are a ramp, not the driving current.
 _DRIVE_SETTLE_SECONDS = 5.0
 # The voltage reading is averaged over this long before it is looked up.
@@ -146,9 +154,12 @@ class LegoPowerHub:
         self._drive_current_at = 0.0
         # The same as electrical power (mW), for when the speed is held.
         self._drive_power: float | None = None
-        # Set when speed, direction or speed holding changed: what was learnt
-        # belongs to the old setting, so the next reading replaces it.
-        self._drive_relearn = False
+        # Until when the driving figures follow new readings quickly, because
+        # speed, direction or speed holding changed.
+        self._drive_relearn_until = 0.0
+        # What the hub takes with the motor off (mA).
+        self._idle_current: float | None = None
+        self._idle_current_at = 0.0
         self._started_at = 0.0
         # Whether the status light was put into RGB mode on this connection.
         self._light_in_rgb_mode = False
@@ -381,21 +392,41 @@ class LegoPowerHub:
     def _drive_setting_changed(self) -> None:
         """Note that the train will now take a different current."""
         if self._running:
-            self._drive_relearn = True
-            self._started_at = time.monotonic()
+            now = time.monotonic()
+            self._drive_relearn_until = now + _DRIVE_RELEARN_SECONDS
+            self._started_at = now
 
     def _learn_drive_current(self, current: float) -> None:
         """Follow the current while the motor has been running for a while."""
         now = time.monotonic()
-        if not self._running or now - self._started_at < _DRIVE_SETTLE_SECONDS:
+        if not self._running:
+            # Standstill: learn what the hub itself takes.
+            if self._idle_current is None:
+                self._idle_current = current
+            else:
+                weight = min(1.0, (now - self._idle_current_at) / _IDLE_CURRENT_SECONDS)
+                self._idle_current += (current - self._idle_current) * weight
+            self._idle_current_at = now
             return
+        if now - self._started_at < _DRIVE_SETTLE_SECONDS:
+            return
+        if self._ramp_task is not None and not self._ramp_task.done():
+            return
+        idle = self._idle_current if self._idle_current is not None else 0.0
+        if current < idle + _DRIVE_MARGIN_MA:
+            return
+
         power = current * self.voltage / 1000 if self.voltage else None
-        if self._drive_current is None or self._drive_relearn:
+        if self._drive_current is None:
             self._drive_current = current
             self._drive_power = power
-            self._drive_relearn = False
         else:
-            weight = min(1.0, (now - self._drive_current_at) / _DRIVE_CURRENT_SECONDS)
+            constant = (
+                _DRIVE_RELEARN_TIME_CONSTANT
+                if now < self._drive_relearn_until
+                else _DRIVE_CURRENT_SECONDS
+            )
+            weight = min(1.0, (now - self._drive_current_at) / constant)
             self._drive_current += (current - self._drive_current) * weight
             if power is not None:
                 if self._drive_power is None:
