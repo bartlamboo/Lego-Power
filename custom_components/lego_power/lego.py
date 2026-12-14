@@ -69,6 +69,31 @@ HUB_PROPERTY_OP_REQUEST_UPDATE = 0x05
 HUB_PROPERTY_OP_UPDATE = 0x06
 
 
+HUB_PROPERTY_BUTTON = 0x02
+
+
+def enable_button_updates() -> bytes:
+    """Build a command making the hub report presses of its own button."""
+    return _hub_property(HUB_PROPERTY_BUTTON, HUB_PROPERTY_OP_ENABLE_UPDATES)
+
+
+def parse_button(data: bytes) -> bool | None:
+    """Return the hub button state from an upstream message, if it is one.
+
+    An update is ``[length, hub id, 0x01, 0x02, 0x06, state]`` with state
+    ``0x01`` (pressed) or ``0x00`` (released).
+    """
+    if (
+        len(data) < 6
+        or data[2] != MSG_HUB_PROPERTIES
+        or data[3] != HUB_PROPERTY_BUTTON
+        or data[4] != HUB_PROPERTY_OP_UPDATE
+        or data[5] not in (0x00, 0x01)
+    ):
+        return None
+    return data[5] == 0x01
+
+
 def _hub_property(prop: int, operation: int) -> bytes:
     """Build a downstream Hub Properties message without payload."""
     body = bytes([HUB_ID, MSG_HUB_PROPERTIES, prop & 0xFF, operation & 0xFF])

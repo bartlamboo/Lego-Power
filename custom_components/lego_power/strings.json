@@ -66,6 +66,19 @@
       "switch_off": {
         "name": "Switch off"
       }
+    },
+    "event": {
+      "hub_button": {
+        "name": "Hub button",
+        "state_attributes": {
+          "event_type": {
+            "state": {
+              "pressed": "Pressed",
+              "released": "Released"
+            }
+          }
+        }
+      }
     }
   }
 }
