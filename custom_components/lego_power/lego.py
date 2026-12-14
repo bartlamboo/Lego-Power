@@ -234,6 +234,20 @@ def parse_alert(data: bytes) -> tuple[int, bool] | None:
 RGB_LIGHT_MODE_RGB = 0x01
 
 
+MSG_PORT_INPUT_FORMAT_SETUP = 0x41
+
+
+def set_port_mode(port: int, mode: int) -> bytes:
+    """Build a Port Input Format Setup (Single) message, section 3.22.
+
+    Puts ``port`` into ``mode`` without asking for value notifications
+    (delta interval 1, notifications disabled).
+    """
+    body = bytes([HUB_ID, MSG_PORT_INPUT_FORMAT_SETUP, port & 0xFF, mode & 0xFF])
+    body += (1).to_bytes(4, "little") + bytes([0x00])
+    return bytes([len(body) + 1]) + body
+
+
 def set_rgb_light(port: int, red: int, green: int, blue: int) -> bytes:
     """Build a command setting an RGB light to a colour (0, 0, 0 is off)."""
     rgb = bytes(max(0, min(255, int(value))) for value in (red, green, blue))

@@ -86,6 +86,8 @@ class LegoPowerHub:
         self._attached: dict[int, int] = {}
         # Ports the hub has explicitly reported as empty.
         self._detached: set[int] = set()
+        # Whether the status light was put into RGB mode on this connection.
+        self._light_in_rgb_mode = False
 
     @staticmethod
     def _clamp_speed(value: int) -> int:
@@ -134,6 +136,12 @@ class LegoPowerHub:
         port = self.light_port
         if port is None:
             raise LegoPowerConnectionError("This hub has not announced a light")
+        if not self._light_in_rgb_mode:
+            # The specification says the colour command selects the mode
+            # itself. A City Hub acknowledged it and showed nothing until
+            # the port had been set to RGB mode explicitly.
+            await self._write(lego.set_port_mode(port, lego.RGB_LIGHT_MODE_RGB))
+            self._light_in_rgb_mode = True
         await self._write(lego.set_rgb_light(port, red, green, blue))
 
     def alert(self, alert: int) -> bool | None:
@@ -340,6 +348,7 @@ class LegoPowerHub:
             # The hub announces every port again after each connect.
             self._attached.clear()
             self._detached.clear()
+            self._light_in_rgb_mode = False
 
             try:
                 await client.start_notify(
